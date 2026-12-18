@@ -11,9 +11,15 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import mysql from "mysql2/promise";
+import {
+  compileProjectionDefinition,
+  planProjection,
+  type ProjectionDefinitionPolicy,
+} from "@yorm/core";
 import type { AdapterFactory } from "../src/conformance.js";
 import { adapterConformanceTests } from "../src/conformance.js";
 import { createMysqlAdapter, YORM_MYSQL_DDL } from "../src/mysql.js";
+import { drizzleMysqlProjectionDefinitionStore } from "../src/projection-store/definitions-mysql.js";
 
 const url = process.env.YORM_MYSQL_URL;
 
@@ -36,17 +42,27 @@ const MYSQL_SAMPLE_DDL = [
 
 let schemaCounter = 0;
 
+async function createTestAdapter() {
+  const schema = `yorm_conf_${process.pid}_${schemaCounter++}`;
+  const admin = await mysql.createConnection(url!);
+  await admin.query(`DROP DATABASE IF EXISTS \`${schema}\``);
+  await admin.query(`CREATE DATABASE \`${schema}\``);
+  await admin.end();
+  const adapter = createMysqlAdapter({ url: new URL(`/${schema}`, url!).toString() });
+  const close = async () => {
+    await adapter.close();
+    const cleanup = await mysql.createConnection(url!);
+    await cleanup.query(`DROP DATABASE IF EXISTS \`${schema}\``);
+    await cleanup.end();
+  };
+  return { ...adapter, close };
+}
+
 const factory: AdapterFactory = {
   name: "mysql (mysql2)",
   sampleDdl: MYSQL_SAMPLE_DDL,
   async create() {
-    const schema = `yorm_conf_${process.pid}_${schemaCounter++}`;
-    const admin = await mysql.createConnection(url!);
-    await admin.query(`DROP DATABASE IF EXISTS \`${schema}\``);
-    await admin.query(`CREATE DATABASE \`${schema}\``);
-    await admin.end();
-
-    const adapter = createMysqlAdapter({ url: new URL(`/${schema}`, url!).toString() });
+    const adapter = await createTestAdapter();
     await adapter.migrate();
     return {
       documents: adapter.documents,
@@ -58,12 +74,7 @@ const factory: AdapterFactory = {
       async setup(statements: string[]) {
         for (const statement of statements) await adapter.pool.query(statement);
       },
-      async close() {
-        await adapter.close();
-        const cleanup = await mysql.createConnection(url!);
-        await cleanup.query(`DROP DATABASE IF EXISTS \`${schema}\``);
-        await cleanup.end();
-      },
+      close: adapter.close,
     };
   },
 };
@@ -76,8 +87,109 @@ if (url) {
   });
 }
 
+it.skipIf(!url)(
+  "applies a stored JSON mapping repeatedly and clears only its document's rows",
+  async () => {
+    const adapter = await createTestAdapter();
+    try {
+      await adapter.migrate();
+      await adapter.pool.query(
+        "create table summary (id varchar(32) primary key, values_json json)",
+      );
+      await adapter.pool.query(
+        "create table detail (id varchar(32), item_id varchar(32), value text, primary key (id, item_id))",
+      );
+      const identity = { name: "test.report", version: 1 };
+      const policy: ProjectionDefinitionPolicy = {
+        documents: {
+          sample: {
+            summary: {
+              key: { id: "$documentId" },
+              jsonColumns: { values_json: ["opened"] },
+              sources: { opened: [null] },
+            },
+            detail: {
+              key: { id: "$documentId", item_id: "id" },
+              columns: ["value"],
+              rows: { from: "items", sources: { value: [null] } },
+            },
+          },
+        },
+      };
+      const definition = {
+        documentType: "sample",
+        projections: [
+          {
+            kind: "one",
+            table: "summary",
+            key: { id: "$documentId" },
+            jsonColumn: "values_json",
+            fields: { opened: { from: "opened", type: "DATE" } },
+          },
+          {
+            kind: "many",
+            table: "detail",
+            key: { id: "$documentId", item_id: "id" },
+            rows: { from: "items" },
+            fields: { value: { from: "value", type: "TEXT" } },
+          },
+        ],
+      };
+      await adapter.db.transaction(async (tx) => {
+        await drizzleMysqlProjectionDefinitionStore(tx, policy).insert(identity, definition);
+      });
+      const store = drizzleMysqlProjectionDefinitionStore(adapter.db, policy);
+      await expect(store.insert(identity, definition)).rejects.toThrow();
+      const mapping = compileProjectionDefinition(identity, await store.load(identity), policy);
+      const object = {
+        opened: "2026-01-05",
+        items: [
+          { id: "a", value: "A" },
+          { id: "b", value: "B" },
+        ],
+      };
+      const apply = (documentId: string, documentVersion: number, object: unknown) =>
+        adapter.projections.applyPlan(
+          planProjection(mapping, { documentId, documentVersion, object, origin: "replay" }),
+        );
+      await apply("case1", 1, object);
+      await apply("case2", 1, object);
+      await apply("case1", 1, object);
+      const [before] = await adapter.pool.query(
+        "select id, item_id from detail order by id, item_id",
+      );
+      expect(before).toEqual([
+        { id: "case1", item_id: "a" },
+        { id: "case1", item_id: "b" },
+        { id: "case2", item_id: "a" },
+        { id: "case2", item_id: "b" },
+      ]);
+      await apply("case1", 2, { opened: null, items: [] });
+      const [remaining] = await adapter.pool.query(
+        "select id, item_id from detail order by id, item_id",
+      );
+      const [summaries] = await adapter.pool.query<
+        (mysql.RowDataPacket & { id: string; value: string })[]
+      >("select id, cast(values_json as char) as value from summary order by id");
+      expect(remaining).toEqual([
+        { id: "case2", item_id: "a" },
+        { id: "case2", item_id: "b" },
+      ]);
+      expect(summaries.map(({ id, value }) => ({ id, value: JSON.parse(value) }))).toEqual([
+        { id: "case1", value: { opened: null } },
+        { id: "case2", value: { opened: "2026-01-05" } },
+      ]);
+    } finally {
+      await adapter.close();
+    }
+  },
+);
+
 describe("YORM_MYSQL_DDL", () => {
-  it("creates the three system tables", () => {
-    expect(YORM_MYSQL_DDL).toHaveLength(3);
+  it("creates the four system tables", () => {
+    expect(YORM_MYSQL_DDL).toHaveLength(4);
+    expect(YORM_MYSQL_DDL.join("\n")).toMatch(
+      /CREATE TABLE IF NOT EXISTS yorm_projection \([\s\S]*definition_json JSON NOT NULL,[\s\S]*PRIMARY KEY \(mapping_name, mapping_version\)/,
+    );
   });
 });

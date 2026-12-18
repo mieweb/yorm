@@ -84,6 +84,28 @@ Implements the core `ProjectionStore` contract:
   state row with `status: "error"` — the quarantine set that
   `retryFailedProjections` in `@yorm/yjs` re-runs.
 
+### MySQL projection definitions
+
+`YORM_MYSQL_DDL` and `createMysqlAdapter().migrate()` include `yorm_projection` (MySQL JSON with an InnoDB primary key of `(mapping_name, mapping_version)`). It is separate from `yorm_projection_state`, which still tracks runtime progress.
+
+```ts
+import { compileProjectionDefinition } from "@yorm/core";
+import { drizzleMysqlProjectionDefinitionStore } from "@yorm/drizzle";
+
+await db.transaction(async (tx) => {
+  const definitions = drizzleMysqlProjectionDefinitionStore(tx, policy);
+  await definitions.insert({ name: "invoice.report", version: 1 }, definition);
+  // Persist the host publication pointer using this same transaction.
+});
+
+const definitions = drizzleMysqlProjectionDefinitionStore(db, policy);
+const identity = { name: "invoice.report", version: 1 };
+const definitionV1 = await definitions.load(identity); // null if absent
+const mapping = definitionV1 && compileProjectionDefinition(identity, definitionV1, policy);
+```
+
+The store validates on both insert and load. It performs a plain insert (duplicates reject, including identical payloads) and exposes no update or delete API. A changed definition needs a new version. The factory accepts a MySQL Drizzle database or transaction and does not manage transactions itself. Migrate before using the store, not inside a publication transaction. Hosts must authorize callers, pick the tenant connection, and keep the system table out of generic write APIs. Existing code-based mappings are unchanged.
+
 ## Adapter conformance suite (for M9 backends)
 
 The suite ships **in the package** and takes the test API by injection, so it

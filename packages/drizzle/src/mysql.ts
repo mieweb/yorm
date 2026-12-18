@@ -46,6 +46,12 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     error TEXT,
     PRIMARY KEY (document_id, mapping_name)
   )`,
+  `CREATE TABLE IF NOT EXISTS yorm_projection (
+    mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    mapping_version INT NOT NULL,
+    definition_json JSON NOT NULL,
+    PRIMARY KEY (mapping_name, mapping_version)
+  ) ENGINE=InnoDB`,
 ];
 
 export interface MysqlAdapterOptions {

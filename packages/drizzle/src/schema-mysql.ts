@@ -12,11 +12,13 @@ import {
   customType,
   datetime,
   int,
+  json,
   mysqlTable,
   primaryKey,
   text,
   varchar,
 } from "drizzle-orm/mysql-core";
+import type { ProjectionDefinition } from "@yorm/core";
 
 /** mysql-core ships no blob column; encoded Yjs state needs LONGBLOB, not VARBINARY. */
 const longblob = customType<{ data: Buffer; driverData: Buffer }>({
@@ -66,4 +68,15 @@ export const yormProjectionStateMysql = mysqlTable(
     error: text("error"),
   },
   (table) => [primaryKey({ columns: [table.documentId, table.mappingName] })],
+);
+
+/** Immutable definitions; distinct from per-document projection checkpoints. */
+export const yormProjectionMysql = mysqlTable(
+  "yorm_projection",
+  {
+    mappingName: varchar("mapping_name", { length: KEY }).notNull(),
+    mappingVersion: int("mapping_version").notNull(),
+    definitionJson: json("definition_json").$type<ProjectionDefinition>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.mappingName, table.mappingVersion] })],
 );

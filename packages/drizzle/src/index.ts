@@ -13,6 +13,7 @@ export * from "./document-store/index.js";
 export * from "./document-store/mysql.js";
 export * from "./projection-store/index.js";
 export * from "./projection-store/mysql.js";
+export * from "./projection-store/definitions-mysql.js";
 export * from "./conformance.js";
 export * from "./sqlite.js";
 export * from "./mysql.js";
