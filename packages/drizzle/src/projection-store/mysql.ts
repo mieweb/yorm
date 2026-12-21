@@ -69,13 +69,18 @@ function buildUpsert(op: UpsertOperation, table: string): SQL {
   return sql`insert into ${sql.identifier(table)} (${columnList}) values (${valueList}) on duplicate key update ${setList}`;
 }
 
+// Numeric parameters coerce binary IDs like "01" to numbers during comparisons.
+function bindKey(value: Parameters<typeof bindable>[0]): string | null {
+  return value === null ? null : String(bindable(value));
+}
+
 function buildReconcile(op: ReconcileOperation, table: string): SQL {
   if (Object.keys(op.scope).length === 0) {
     throw new Error(
       `drizzleProjectionStore: reconcile for table "${table}" has an empty scope; refusing an unconstrained delete`,
     );
   }
-  const scopeCondition = buildScopeCondition(op.scope);
+  const scopeCondition = buildScopeCondition(op.scope, bindKey);
   if (op.keepKeys.length === 0) {
     return sql`delete from ${sql.identifier(table)} where ${scopeCondition}`;
   }
@@ -85,7 +90,7 @@ function buildReconcile(op: ReconcileOperation, table: string): SQL {
     keyColumns.map((column) => sql.identifier(column)),
     COMMA,
   );
-  const keepRows = buildKeepRows(op.keepKeys, keyColumns, table);
+  const keepRows = buildKeepRows(op.keepKeys, keyColumns, table, bindKey);
   return sql`delete from ${sql.identifier(table)} where ${scopeCondition} and (${keyTuple}) not in (${keepRows})`;
 }
 
@@ -201,8 +206,8 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
         })
         .onDuplicateKeyUpdate({
           set: {
-            sourceDocumentVersion: checkpoint.sourceDocumentVersion,
-            sourceHash: checkpoint.sourceHash ?? null,
+            sourceDocumentVersion: sql`case when result_json is null then values(source_document_version) else source_document_version end`,
+            sourceHash: sql`case when result_json is null then values(source_hash) else source_hash end`,
             status: "error",
             projectedAt: new Date(),
             error,

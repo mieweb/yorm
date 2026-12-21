@@ -78,12 +78,12 @@ export function cell(
   return value;
 }
 
-export function buildScopeCondition(scope: Record<string, Scalar>): SQL {
+export function buildScopeCondition(scope: Record<string, Scalar>, bind = bindable): SQL {
   const conditions = Object.entries(scope).map(([column, value]) => {
     assertIdentifier(column, "column");
     return value === null
       ? sql`${sql.identifier(column)} is null`
-      : sql`${sql.identifier(column)} = ${bindable(value)}`;
+      : sql`${sql.identifier(column)} = ${bind(value)}`;
   });
   return sql.join(conditions, sql.raw(" and "));
 }
@@ -93,6 +93,7 @@ export function buildKeepRows(
   keepKeys: ReadonlyArray<Record<string, Scalar>>,
   keyColumns: readonly string[],
   table: string,
+  bind = bindable,
 ): SQL {
   return sql.join(
     keepKeys.map((key) => {
@@ -103,7 +104,7 @@ export function buildKeepRows(
             `drizzleProjectionStore: keepKey for table "${table}" is missing key column "${column}"`,
           );
         }
-        return sql`${bindable(value)}`;
+        return sql`${bind(value)}`;
       });
       return sql`(${sql.join(cells, COMMA)})`;
     }),
@@ -119,7 +120,7 @@ export interface ProjectionStateRow {
   sourceDocumentVersion: number;
   sourceHash: string | null;
   status: "ok" | "error";
-  resultJson: Record<string, unknown> | null;
+  resultJson: Record<string, unknown> | string | null;
   projectedAt: Date;
   error: string | null;
 }
@@ -133,7 +134,7 @@ export function toStateRecord(row: ProjectionStateRow): ProjectionStateRecord {
     sourceDocumentVersion: row.sourceDocumentVersion,
     sourceHash: row.sourceHash,
     status: row.status,
-    resultJson: row.resultJson,
+    resultJson: typeof row.resultJson === "string" ? JSON.parse(row.resultJson) : row.resultJson,
     projectedAt: row.projectedAt,
     error: row.error,
   };

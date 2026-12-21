@@ -142,6 +142,8 @@ document update. `before` is the live document (do not mutate it); `after` is a
 disposable scratch document containing the proposed state. Returning false
 refuses the entire payload with close code 1008, without persistence or fan-out.
 Scratch roots retain the live document's initialized types for `toJSON()` checks.
+Custom codecs should register permitted roots in `initializeRoots(doc)` without
+validating existing values. Untyped roots are refused before the hook runs.
 Malformed messages, throwing validators, and updates with unresolved CRDT
 dependencies are also refused with code 1008 rather than retained for later replay.
 The hook covers both Update and SyncStep2/offline uploads, but not awareness or
@@ -162,6 +164,11 @@ and subsequent updates, and can exchange awareness and non-mutating sync
 messages. Any document-changing Update or SyncStep2 upload closes it with
 `1008` before applying, persisting, or broadcasting the update. This includes
 changes outside the canonical subtree and CRDT changes with unchanged JSON.
+Exception: a read-only policy lens may be rebuilt with new Yjs identities after
+the last client leaves. A conflicting SyncStep2 closes with `4009` instead.
+On `4009`, discard the **derived read-only** document and its local cache,
+create a fresh empty `Y.Doc`, and reconnect without replaying old lens state.
+Never reset a writable or canonical document in response to this signal.
 Read-only connections cannot change the room's projection policy. HTTP write
 authorization and the default write-required upgrade behavior are unchanged.
 

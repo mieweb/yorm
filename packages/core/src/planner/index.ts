@@ -221,6 +221,11 @@ function planState<T>(
 ): Record<string, Scalar> {
   const values = projection.values(ctx);
   validateColumns(values, "state values", "yorm_projection_state");
+  for (const [column, value] of Object.entries(values)) {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new Error(`state column "${column}" requires a finite number`);
+    }
+  }
   return values;
 }
 

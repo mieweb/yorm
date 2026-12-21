@@ -89,10 +89,17 @@ Implements the core `ProjectionStore` contract:
 Before applying plans, hosts must ensure destination tables use InnoDB and
 preserve exact document identity in both unique keys and reconcile scopes.
 Use `VARBINARY(764)` for UTF-8 document keys (as in the system tables) or a
-binary, NO PAD collation. `utf8mb4_bin` ignores trailing spaces. Include the
-document key in every unique constraint that could trigger an upsert, and
-use exact keys for child IDs too. `migrate()` upgrades YORM tables only;
+binary, NO PAD collation. `utf8mb4_bin` ignores trailing spaces. Only the
+plan's full logical key may trigger a unique-key conflict: a second unique
+constraint can redirect a child upsert even within the same document.
+Use exact keys for child IDs too. `migrate()` upgrades YORM tables only;
 it does not inspect or alter host tables.
+
+JSON `one` targets require `$documentId` as their sole key. For SQLite
+upgrades, drop reporting views referencing `yorm_projection_state` before
+calling `migrate()` and recreate them afterward. Migrate inbound foreign keys
+to the new revision-aware key before restoring those constraints. The rebuild
+refuses inbound references instead of risking cascading deletes.
 
 `YORM_MYSQL_DDL` and `createMysqlAdapter().migrate()` include `yorm_projection` (MySQL JSON with an InnoDB primary key of `(mapping_name, mapping_version)`). It is separate from `yorm_projection_state`, which still tracks runtime progress.
 

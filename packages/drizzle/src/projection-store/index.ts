@@ -217,8 +217,8 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
             yormProjectionState.mappingVersion,
           ],
           set: {
-            sourceDocumentVersion: checkpoint.sourceDocumentVersion,
-            sourceHash: checkpoint.sourceHash ?? null,
+            sourceDocumentVersion: sql`case when result_json is null then excluded.source_document_version else source_document_version end`,
+            sourceHash: sql`case when result_json is null then excluded.source_hash else source_hash end`,
             status: "error",
             projectedAt: new Date(),
             error,

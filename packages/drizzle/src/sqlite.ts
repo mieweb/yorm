@@ -90,7 +90,16 @@ function upgradeSqliteProjectionState(sqlite: Database.Database): void {
       generationKeyed === "document_id,mapping_name,mapping_version") return;
   const sourceHash = names.has("source_hash") ? "source_hash" : "NULL";
   const resultJson = names.has("result_json") ? "result_json" : "NULL";
-  sqlite.transaction(() => sqlite.exec(`
+  sqlite.transaction(() => {
+    const reference = sqlite.prepare(`
+      SELECT t.name FROM sqlite_schema AS t, pragma_foreign_key_list(t.name) AS fk
+      WHERE t.type = 'table' AND fk."table" = 'yorm_projection_state' COLLATE NOCASE
+      LIMIT 1
+    `).pluck().get();
+    if (reference) {
+      throw new Error(`Migrate the foreign key from ${reference} to yorm_projection_state before rebuilding checkpoints`);
+    }
+    sqlite.exec(`
     CREATE TABLE yorm_projection_state_new (
       document_id TEXT NOT NULL,
       mapping_name TEXT NOT NULL,
@@ -112,7 +121,8 @@ function upgradeSqliteProjectionState(sqlite: Database.Database): void {
     FROM yorm_projection_state;
     DROP TABLE yorm_projection_state;
     ALTER TABLE yorm_projection_state_new RENAME TO yorm_projection_state;
-  `))();
+  `);
+  })();
 }
 
 /** Creates a ready-to-use SQLite adapter (call `migrate()` before first use). */

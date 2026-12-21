@@ -80,6 +80,15 @@ describe("createSqliteAdapter", () => {
     expect(() => adapter.migrate()).toThrow(/reports/);
     expect(sqlite.inTransaction).toBe(false);
     sqlite.exec("DROP VIEW reports");
+    sqlite.exec(`
+      CREATE TABLE dependent (id TEXT, mapping TEXT,
+        FOREIGN KEY (id, mapping) REFERENCES yorm_projection_state(document_id, mapping_name)
+        ON DELETE CASCADE);
+      INSERT INTO dependent VALUES ('doc-1', 'example.mapping');
+    `);
+    expect(() => adapter.migrate()).toThrow(/foreign key from dependent/);
+    expect(sqlite.prepare("SELECT id FROM dependent").pluck().get()).toBe("doc-1");
+    sqlite.exec("DROP TABLE dependent");
     adapter.migrate();
     expect(sqlite.prepare("SELECT * FROM yorm_projection_state").get()).toMatchObject({
       document_id: "doc-1",
@@ -129,7 +138,7 @@ describe("drizzleProjectionStore.listFailures", () => {
       documentVersion: 4,
       origin: "replay",
       operations: [],
-      checkpoint: { ...checkpoint, sourceDocumentVersion: 4, resultJson: { total: 42 } },
+      checkpoint: { ...checkpoint, sourceDocumentVersion: 4, sourceHash: "committed", resultJson: { total: 42 } },
     });
     expect(await adapter.projections.listFailures!()).toEqual([]);
     await adapter.projections.recordFailure(
@@ -139,6 +148,8 @@ describe("drizzleProjectionStore.listFailures", () => {
     expect(await adapter.projections.getState("c1", "contacts.Contact", 1)).toMatchObject({
       status: "error",
       resultJson: { total: 42 },
+      sourceDocumentVersion: 4,
+      sourceHash: "committed",
     });
     adapter.close();
   });

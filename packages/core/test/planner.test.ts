@@ -45,6 +45,18 @@ const patientMapping = defineMapping<FakePatient>({
   ],
 });
 
+it.each([NaN, Infinity, -Infinity])("rejects non-finite state results (%s)", (value) => {
+  const mapping = defineMapping({
+    name: "fake.reporting",
+    version: 1,
+    documentType: "Patient",
+    projections: [state({ values: () => ({ value }) })],
+  });
+  expect(() => planProjection(mapping, {
+    object: {}, documentId: "1", documentVersion: 1, origin: "yjs",
+  })).toThrow(/finite number/);
+});
+
 it("plans a state-only JSON projection checkpoint without relational writes", () => {
   const mapping = defineMapping<FakePatient>({
     name: "fake.reporting",

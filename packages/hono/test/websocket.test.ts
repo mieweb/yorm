@@ -204,6 +204,15 @@ describe("@yorm/hono WebSocket route", () => {
     expect((await app.request("/yorm/docs/Patient/throwing")).status).toBe(404);
   });
 
+  it("refuses roots without a trusted type before whole-document validation", async () => {
+    const client = connect("/yorm/ws/Patient/untyped");
+    await until(() => client.synced, "client synced");
+    client.doc.getMap("unregistered").set("hidden", true);
+    await until(() => client.closed !== null, "untyped root rejected");
+    expect(client.closed?.code).toBe(1008);
+    expect(documents.snapshots.has("Patient/untyped")).toBe(false);
+  });
+
   it("exposes the first offline upload to whole-document validators", async () => {
     const client = connect("/yorm/ws/Patient/first-json?guard=json");
     const offline = new Y.Doc();

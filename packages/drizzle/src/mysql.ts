@@ -24,7 +24,7 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     created_at DATETIME(3) NOT NULL,
     updated_at DATETIME(3) NOT NULL,
     PRIMARY KEY (document_type, document_id)
-  )`,
+  ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS yorm_update (
     update_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     document_id VARBINARY(764) NOT NULL,
@@ -35,7 +35,7 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     origin VARCHAR(32) NOT NULL,
     created_at DATETIME(3) NOT NULL,
     INDEX yorm_update_document (document_id, document_version)
-  )`,
+  ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS yorm_projection_state (
     document_id VARBINARY(764) NOT NULL,
     mapping_name VARBINARY(764) NOT NULL,
@@ -90,17 +90,18 @@ export interface MysqlAdapter {
 }
 
 export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
-  const [tables] = await pool.query<mysql.RowDataPacket[]>(
-    "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='yorm_projection_state'",
-  );
-  if (tables[0]?.ENGINE !== "InnoDB") {
-    await pool.query("ALTER TABLE yorm_projection_state ENGINE=InnoDB");
-  }
   for (const [table, columns] of [
     ["yorm_document", ["document_id", "document_type"]],
     ["yorm_update", ["document_id", "document_type"]],
     ["yorm_projection_state", ["document_id", "mapping_name"]],
   ] as const) {
+    const [tables] = await pool.query<mysql.RowDataPacket[]>(
+      "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
+      [table],
+    );
+    if (tables[0]?.ENGINE !== "InnoDB") {
+      await pool.query(`ALTER TABLE ${table} ENGINE=InnoDB`);
+    }
     const [metadata] = await pool.query<mysql.RowDataPacket[]>(
       "SELECT COLUMN_NAME, COLUMN_TYPE, CHARACTER_SET_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
       [table],

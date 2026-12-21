@@ -99,6 +99,7 @@ export function createYorm(opts: YormOptions): Yorm {
     const managed = await opts.runtime.openDocument(type, id);
     const mappings = opts.mappings.filter((mapping) => mapping.documentType === type);
     const codec = codecFor(type);
+    codec.initializeRoots?.(managed.doc);
     /** Origin of the latest triggering update, passed through to plans. */
     const provenance = { lastOrigin: "yjs" as Origin };
     const scheduler = new ProjectionScheduler({

@@ -51,7 +51,7 @@ export interface ProjectionStateRecord {
   documentId: string;
   mappingName: string;
   mappingVersion: number;
-  /** The document version the projection tables currently reflect. */
+  /** Source of the retained JSON result, or the latest attempt if no result is stored. */
   sourceDocumentVersion: number;
   /** Hash of the exact source snapshot, when the caller can supply it. */
   sourceHash?: string | null;

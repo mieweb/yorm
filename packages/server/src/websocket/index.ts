@@ -341,6 +341,10 @@ export function createWebSocketEndpoint(
                   const payload = updatePayloadOf(data);
                   if (payload !== null) {
                     if (updateChangesDocument(room.source.doc, payload)) {
+                      if (room.lens && decoding.readVarUint(decoder) === syncProtocol.messageYjsSyncStep2) {
+                        socket.close(4009, "reset read-only lens and reconnect with an empty document");
+                        return;
+                      }
                       socket.close(1008, "read-only connection: document writes are forbidden");
                     }
                     // A normal sync includes a no-op SyncStep2, even for readers.
@@ -380,8 +384,6 @@ export function createWebSocketEndpoint(
                   if (payload !== null) {
                     const scratch = new Y.Doc();
                     try {
-                      // Let the codec establish the canonical root type before the first upload.
-                      room.session.read();
                       for (const [name, root] of room.session.doc.share) {
                         if (root instanceof Y.Map) scratch.getMap(name);
                         else if (root instanceof Y.Array) scratch.getArray(name);
@@ -393,6 +395,7 @@ export function createWebSocketEndpoint(
                       Y.applyUpdate(scratch, Y.encodeStateAsUpdate(room.session.doc));
                       if (
                         !applyToScratch(scratch, payload) ||
+                        [...scratch.share.values()].some((root) => root.constructor === Y.AbstractType) ||
                         !options.onValidateSyncUpdate(
                           request,
                           { type, id },

@@ -289,6 +289,8 @@ function prepareTarget(
     readRows = reader(rows, policy, `${at}.rows`);
   } else if (Object.hasOwn(input, "rows") || target.rows) {
     invalid(at, "one projection cannot use a repeating destination");
+  } else if (itemKeys.length) {
+    invalid(`${at}.key`, "one projection requires only the $documentId key");
   }
 
   const jsonColumn = Object.hasOwn(input, "jsonColumn")
