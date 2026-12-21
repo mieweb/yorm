@@ -67,6 +67,7 @@ async function replayDocument(
     doc = fresh;
     Y.applyUpdate(fresh, stored.encodedState);
     const codec = yorm.codecFor(documentType);
+    codec.initializeRoots?.(fresh);
     // The canonical object is materialized at most once per document.
     let canonical: unknown;
     let hasCanonical = false;

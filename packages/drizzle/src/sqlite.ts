@@ -76,6 +76,10 @@ export interface SqliteAdapter {
 }
 
 function upgradeSqliteProjectionState(sqlite: Database.Database): void {
+  sqlite.transaction(() => rebuildProjectionStateIfNeeded(sqlite)).immediate();
+}
+
+function rebuildProjectionStateIfNeeded(sqlite: Database.Database): void {
   const columns = sqlite.pragma("table_info(yorm_projection_state)") as Array<{
     name: string;
     pk: number;
@@ -90,7 +94,13 @@ function upgradeSqliteProjectionState(sqlite: Database.Database): void {
       generationKeyed === "document_id,mapping_name,mapping_version") return;
   const sourceHash = names.has("source_hash") ? "source_hash" : "NULL";
   const resultJson = names.has("result_json") ? "result_json" : "NULL";
-  sqlite.transaction(() => {
+    const attached = sqlite.prepare(`
+      SELECT name FROM sqlite_schema WHERE tbl_name = 'yorm_projection_state' COLLATE NOCASE
+        AND type IN ('index', 'trigger') AND sql IS NOT NULL LIMIT 1
+    `).pluck().get();
+    if (attached) {
+      throw new Error(`Migrate index or trigger ${attached} before rebuilding checkpoints`);
+    }
     const reference = sqlite.prepare(`
       SELECT t.name FROM sqlite_schema AS t, pragma_foreign_key_list(t.name) AS fk
       WHERE t.type = 'table' AND fk."table" = 'yorm_projection_state' COLLATE NOCASE
@@ -122,7 +132,6 @@ function upgradeSqliteProjectionState(sqlite: Database.Database): void {
     DROP TABLE yorm_projection_state;
     ALTER TABLE yorm_projection_state_new RENAME TO yorm_projection_state;
   `);
-  })();
 }
 
 /** Creates a ready-to-use SQLite adapter (call `migrate()` before first use). */

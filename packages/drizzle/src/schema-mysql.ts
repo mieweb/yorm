@@ -29,8 +29,18 @@ const longblob = customType<{ data: Buffer; driverData: Buffer }>({
 const KEY = 191;
 const identity = customType<{ data: string; driverData: Buffer }>({
   dataType: () => `varbinary(${KEY * 4})`,
-  toDriver: (value) => Buffer.from(value, "utf8"),
+  toDriver: (value) => {
+    if (Buffer.byteLength(value, "utf8") > KEY * 4) {
+      throw new RangeError(`MySQL identity exceeds ${KEY * 4} UTF-8 bytes`);
+    }
+    const bytes = Buffer.from(value, "utf8");
+    if (bytes.toString("utf8") !== value) throw new TypeError("Invalid Unicode identity");
+    return bytes;
+  },
   fromDriver: (value) => value.toString("utf8"),
+});
+const asciiIdentity = customType<{ data: string }>({
+  dataType: () => `varchar(${KEY}) character set ascii collate ascii_bin`,
 });
 
 /** Canonical document snapshots. One row per (type, id). */
@@ -84,7 +94,7 @@ export const yormProjectionStateMysql = mysqlTable(
 export const yormProjectionMysql = mysqlTable(
   "yorm_projection",
   {
-    mappingName: varchar("mapping_name", { length: KEY }).notNull(),
+    mappingName: asciiIdentity("mapping_name").notNull(),
     mappingVersion: int("mapping_version").notNull(),
     definitionJson: json("definition_json").$type<ProjectionDefinition>().notNull(),
   },
@@ -95,8 +105,8 @@ export const yormProjectionMysql = mysqlTable(
 export const yormProjectionGenerationMysql = mysqlTable(
   "yorm_projection_generation",
   {
-    scopeName: varchar("scope_name", { length: KEY }).notNull(),
-    mappingName: varchar("mapping_name", { length: KEY }).notNull(),
+    scopeName: asciiIdentity("scope_name").notNull(),
+    mappingName: asciiIdentity("mapping_name").notNull(),
     mappingVersion: int("mapping_version").notNull(),
     status: varchar("status", { length: 16 }).notNull(),
     stateJson: json("state_json").$type<Record<string, unknown>>().notNull(),

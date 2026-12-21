@@ -62,6 +62,25 @@ async function seededYorm(extraMappings: Parameters<typeof createYorm>[0]["mappi
 }
 
 describe("replayProjections", () => {
+  it("initializes codec roots before reading stored documents through toJSON", async () => {
+    const { documents, projections } = await seededYorm();
+    const yorm = createYorm({
+      runtime: memoryRuntime(),
+      documents,
+      projections,
+      mappings: [contactMapping],
+      codecs: {
+        Contact: {
+          initializeRoots(doc) { doc.getMap("resource"); },
+          read: (doc) => doc.toJSON().resource,
+          write() { throw new Error("replay must not write"); },
+        },
+      },
+    });
+    expect((await replayProjections(yorm)).succeeded).toBe(3);
+    expect(projections.plans[0]?.operations[0]).toMatchObject({ values: { first_name: "Ada" } });
+  });
+
   it("rebuilds every stored document with origin 'replay'", async () => {
     const { yorm, projections } = await seededYorm();
 

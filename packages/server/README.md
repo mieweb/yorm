@@ -139,7 +139,8 @@ Query params:
 For raw (non-lens) sockets, optional synchronous
 `onValidateSyncUpdate(request, docRef, before, after)` runs before applying a
 document update. `before` is the live document (do not mutate it); `after` is a
-disposable scratch document containing the proposed state. Returning false
+disposable scratch document containing the proposed state. Only a synchronous
+`true` permits an update. Any other return value (including a Promise)
 refuses the entire payload with close code 1008, without persistence or fan-out.
 Scratch roots retain the live document's initialized types for `toJSON()` checks.
 Custom codecs should register permitted roots in `initializeRoots(doc)` without

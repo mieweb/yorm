@@ -17,6 +17,7 @@ import {
   type ProjectionDefinitionPolicy,
 } from "@yorm/core";
 import type { AdapterFactory } from "../src/conformance.js";
+import { yormDocumentMysql } from "../src/schema-mysql.js";
 import { adapterConformanceTests } from "../src/conformance.js";
 import { createMysqlAdapter, upgradeProjectionState, YORM_MYSQL_DDL } from "../src/mysql.js";
 import { drizzleMysqlProjectionDefinitionStore } from "../src/projection-store/definitions-mysql.js";
@@ -205,6 +206,12 @@ it.skipIf(!url)("keeps Unicode checkpoint names and trailing spaces distinct", a
 });
 
 describe("YORM_MYSQL_DDL", () => {
+  it("checks the byte limit before binding variable-width IDs", () => {
+    const id = "é".repeat(382);
+    expect(yormDocumentMysql.documentId.mapToDriverValue(id)).toEqual(Buffer.from(id));
+    expect(() => yormDocumentMysql.documentId.mapToDriverValue(id + "x")).toThrow(/764/);
+  });
+
   it("creates the reusable system tables", () => {
     expect(YORM_MYSQL_DDL).toHaveLength(5);
     expect(YORM_MYSQL_DDL.join("\n")).toMatch(

@@ -97,7 +97,8 @@ it does not inspect or alter host tables.
 
 JSON `one` targets require `$documentId` as their sole key. For SQLite
 upgrades, drop reporting views referencing `yorm_projection_state` before
-calling `migrate()` and recreate them afterward. Migrate inbound foreign keys
+calling `migrate()` and recreate them afterward. Do the same for custom indexes
+and triggers; the migration stops rather than silently dropping them. Migrate inbound foreign keys
 to the new revision-aware key before restoring those constraints. The rebuild
 refuses inbound references instead of risking cascading deletes.
 

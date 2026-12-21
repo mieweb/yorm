@@ -89,6 +89,12 @@ describe("createSqliteAdapter", () => {
     expect(() => adapter.migrate()).toThrow(/foreign key from dependent/);
     expect(sqlite.prepare("SELECT id FROM dependent").pluck().get()).toBe("doc-1");
     sqlite.exec("DROP TABLE dependent");
+    sqlite.exec("CREATE INDEX report_status ON yorm_projection_state(status)");
+    expect(() => adapter.migrate()).toThrow(/report_status/);
+    sqlite.exec("DROP INDEX report_status");
+    sqlite.exec("CREATE TRIGGER audit_state AFTER INSERT ON yorm_projection_state BEGIN SELECT 1; END");
+    expect(() => adapter.migrate()).toThrow(/audit_state/);
+    sqlite.exec("DROP TRIGGER audit_state");
     adapter.migrate();
     expect(sqlite.prepare("SELECT * FROM yorm_projection_state").get()).toMatchObject({
       document_id: "doc-1",

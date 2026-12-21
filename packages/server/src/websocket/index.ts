@@ -396,12 +396,12 @@ export function createWebSocketEndpoint(
                       if (
                         !applyToScratch(scratch, payload) ||
                         [...scratch.share.values()].some((root) => root.constructor === Y.AbstractType) ||
-                        !options.onValidateSyncUpdate(
+                        options.onValidateSyncUpdate(
                           request,
                           { type, id },
                           room.session.doc,
                           scratch,
-                        )
+                        ) !== true
                       ) {
                         socket.close(1008, "document update refused");
                         return;
