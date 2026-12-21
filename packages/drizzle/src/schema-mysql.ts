@@ -11,6 +11,7 @@ import {
   bigint,
   customType,
   datetime,
+  index,
   int,
   json,
   mysqlTable,
@@ -73,7 +74,10 @@ export const yormProjectionStateMysql = mysqlTable(
     projectedAt: datetime("projected_at", { fsp: 3 }).notNull(),
     error: text("error"),
   },
-  (table) => [primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion] })],
+  (table) => [
+    primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion] }),
+    index("yorm_projection_state_mapping").on(table.mappingName, table.mappingVersion, table.documentId),
+  ],
 );
 
 /** Immutable definitions; distinct from per-document projection checkpoints. */

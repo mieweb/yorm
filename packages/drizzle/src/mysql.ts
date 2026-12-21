@@ -46,7 +46,8 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     result_json JSON,
     projected_at DATETIME(3) NOT NULL,
     error TEXT,
-    PRIMARY KEY (document_id, mapping_name, mapping_version)
+    PRIMARY KEY (document_id, mapping_name, mapping_version),
+    INDEX yorm_projection_state_mapping (mapping_name, mapping_version, document_id)
   ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS yorm_projection (
     mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -135,6 +136,14 @@ export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
   if (primary.join(",") !== "document_id,mapping_name,mapping_version") {
     await pool.query(
       "ALTER TABLE yorm_projection_state DROP PRIMARY KEY, ADD PRIMARY KEY (document_id, mapping_name, mapping_version)",
+    );
+  }
+  const [mappingIndex] = await pool.query<mysql.RowDataPacket[]>(
+    "SHOW INDEX FROM yorm_projection_state WHERE Key_name='yorm_projection_state_mapping'",
+  );
+  if (!mappingIndex.length) {
+    await pool.query(
+      "ALTER TABLE yorm_projection_state ADD INDEX yorm_projection_state_mapping (mapping_name, mapping_version, document_id)",
     );
   }
 }

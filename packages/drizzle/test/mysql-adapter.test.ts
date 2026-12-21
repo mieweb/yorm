@@ -223,6 +223,11 @@ describe("YORM_MYSQL_DDL", () => {
     ).toContain("document_id VARBINARY(764)");
     expect(
       YORM_MYSQL_DDL.find((sql) =>
+        sql.includes("CREATE TABLE IF NOT EXISTS yorm_projection_state"),
+      ),
+    ).toContain("INDEX yorm_projection_state_mapping");
+    expect(
+      YORM_MYSQL_DDL.find((sql) =>
         sql.includes("CREATE TABLE IF NOT EXISTS yorm_document"),
       ),
     ).toContain("document_type VARBINARY(764)");
@@ -269,6 +274,32 @@ describe("YORM_MYSQL_DDL", () => {
       ),
     ).toBe(true);
     expect(query.mock.calls.some(([sql]) => sql.includes("DROP PRIMARY KEY"))).toBe(false);
+  });
+
+  it("adds the generation lookup index to existing checkpoint tables", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.startsWith("SELECT ENGINE")) return [[{ ENGINE: "InnoDB" }], []];
+      if (sql.startsWith("SELECT COLUMN_NAME"))
+        return [[
+          { COLUMN_NAME: "document_id", COLUMN_TYPE: "varbinary(764)" },
+          { COLUMN_NAME: "document_type", COLUMN_TYPE: "varbinary(764)" },
+          { COLUMN_NAME: "mapping_name", COLUMN_TYPE: "varbinary(764)" },
+          { COLUMN_NAME: "source_hash" },
+          { COLUMN_NAME: "result_json" },
+        ], []];
+      if (sql === "SHOW INDEX FROM yorm_projection_state WHERE Key_name='PRIMARY'")
+        return [[
+          { Column_name: "document_id", Seq_in_index: 1 },
+          { Column_name: "mapping_name", Seq_in_index: 2 },
+          { Column_name: "mapping_version", Seq_in_index: 3 },
+        ], []];
+      if (sql.includes("Key_name='yorm_projection_state_mapping'")) return [[], []];
+      return [[], []];
+    });
+    await upgradeProjectionState({ query } as never);
+    expect(query).toHaveBeenCalledWith(
+      "ALTER TABLE yorm_projection_state ADD INDEX yorm_projection_state_mapping (mapping_name, mapping_version, document_id)",
+    );
   });
 
   it("upgrades legacy identities and nontransactional checkpoints", async () => {
