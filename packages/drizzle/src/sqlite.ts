@@ -40,10 +40,22 @@ export const YORM_SQLITE_DDL: readonly string[] = [
     mapping_name TEXT NOT NULL,
     mapping_version INTEGER NOT NULL,
     source_document_version INTEGER NOT NULL,
+    source_hash TEXT,
     status TEXT NOT NULL,
+    result_json TEXT,
     projected_at INTEGER NOT NULL,
     error TEXT,
-    PRIMARY KEY (document_id, mapping_name)
+    PRIMARY KEY (document_id, mapping_name, mapping_version)
+  )`,
+  `CREATE TABLE IF NOT EXISTS yorm_projection_generation (
+    scope_name TEXT NOT NULL,
+    mapping_name TEXT NOT NULL,
+    mapping_version INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (scope_name, mapping_name, mapping_version)
   )`,
 ];
 
@@ -63,6 +75,48 @@ export interface SqliteAdapter {
   close(): void;
 }
 
+function upgradeSqliteProjectionState(sqlite: Database.Database): void {
+  const columns = sqlite.pragma("table_info(yorm_projection_state)") as Array<{
+    name: string;
+    pk: number;
+  }>;
+  const names = new Set(columns.map(column => column.name));
+  const generationKeyed = columns
+    .filter(column => column.pk > 0)
+    .sort((left, right) => left.pk - right.pk)
+    .map(column => column.name)
+    .join(",");
+  if (names.has("source_hash") && names.has("result_json") &&
+      generationKeyed === "document_id,mapping_name,mapping_version") return;
+  const sourceHash = names.has("source_hash") ? "source_hash" : "NULL";
+  const resultJson = names.has("result_json") ? "result_json" : "NULL";
+  sqlite.exec(`
+    BEGIN;
+    CREATE TABLE yorm_projection_state_new (
+      document_id TEXT NOT NULL,
+      mapping_name TEXT NOT NULL,
+      mapping_version INTEGER NOT NULL,
+      source_document_version INTEGER NOT NULL,
+      source_hash TEXT,
+      status TEXT NOT NULL,
+      result_json TEXT,
+      projected_at INTEGER NOT NULL,
+      error TEXT,
+      PRIMARY KEY (document_id, mapping_name, mapping_version)
+    );
+    INSERT INTO yorm_projection_state_new (
+      document_id, mapping_name, mapping_version, source_document_version,
+      source_hash, status, result_json, projected_at, error
+    )
+    SELECT document_id, mapping_name, mapping_version, source_document_version,
+           ${sourceHash}, status, ${resultJson}, projected_at, error
+    FROM yorm_projection_state;
+    DROP TABLE yorm_projection_state;
+    ALTER TABLE yorm_projection_state_new RENAME TO yorm_projection_state;
+    COMMIT;
+  `);
+}
+
 /** Creates a ready-to-use SQLite adapter (call `migrate()` before first use). */
 export function createSqliteAdapter(options?: SqliteAdapterOptions): SqliteAdapter {
   const sqlite = new Database(options?.file ?? ":memory:");
@@ -75,6 +129,7 @@ export function createSqliteAdapter(options?: SqliteAdapterOptions): SqliteAdapt
     projections: drizzleProjectionStore(db, options?.projections),
     migrate() {
       for (const ddl of YORM_SQLITE_DDL) sqlite.exec(ddl);
+      upgradeSqliteProjectionState(sqlite);
     },
     close() {
       sqlite.close();

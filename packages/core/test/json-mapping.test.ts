@@ -86,6 +86,34 @@ function plan(definition: ProjectionDefinition, object: unknown, version = 1) {
 }
 
 describe("JSON projection definitions", () => {
+  it("validates and compiles state-only report definitions", () => {
+    const definition = {
+      documentType: "invoice",
+      projections: [{
+        kind: "state",
+        fields: {
+          invoice_number: { from: "number", type: "VARCHAR(64)" },
+        },
+      }],
+    } satisfies ProjectionDefinition;
+    const statePolicy: ProjectionDefinitionPolicy = {
+      documents: {},
+      states: {
+        invoice: {
+          fields: ["invoice_number"],
+          sources: { number: [null] },
+        },
+      },
+    };
+    expect(validateProjectionDefinition(definition, statePolicy)).toEqual(definition);
+    const plan = planProjection(
+      compileProjectionDefinition({ name: "invoice.report", version: 3 }, definition, statePolicy),
+      { object: { number: "INV-1" }, documentId: "123", documentVersion: 4, origin: "replay" },
+    );
+    expect(plan.operations).toEqual([]);
+    expect(plan.checkpoint.resultJson).toEqual({ invoice_number: "INV-1" });
+  });
+
   it("adds a JSON key in a new invoice mapping version and reproduces the old plan", () => {
     const object = { number: "INV-001", payment: { dueDate: "2028-02-29", paid: false } };
     const v1 = plan(invoice, object);

@@ -117,7 +117,9 @@ export interface ProjectionStateRow {
   mappingName: string;
   mappingVersion: number;
   sourceDocumentVersion: number;
+  sourceHash: string | null;
   status: "ok" | "error";
+  resultJson: Record<string, unknown> | null;
   projectedAt: Date;
   error: string | null;
 }
@@ -129,7 +131,9 @@ export function toStateRecord(row: ProjectionStateRow): ProjectionStateRecord {
     mappingName: row.mappingName,
     mappingVersion: row.mappingVersion,
     sourceDocumentVersion: row.sourceDocumentVersion,
+    sourceHash: row.sourceHash,
     status: row.status,
+    resultJson: row.resultJson,
     projectedAt: row.projectedAt,
     error: row.error,
   };

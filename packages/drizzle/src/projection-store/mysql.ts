@@ -15,7 +15,7 @@ import type {
   UpsertOperation,
 } from "@yorm/core";
 import type { SQL } from "drizzle-orm";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import { yormProjectionStateMysql } from "../schema-mysql.js";
@@ -124,15 +124,18 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
             mappingName: checkpoint.mappingName,
             mappingVersion: checkpoint.mappingVersion,
             sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+            sourceHash: checkpoint.sourceHash ?? null,
             status: "ok",
+            resultJson: checkpoint.resultJson ?? null,
             projectedAt: new Date(),
             error: null,
           })
           .onDuplicateKeyUpdate({
             set: {
-              mappingVersion: checkpoint.mappingVersion,
               sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+              sourceHash: checkpoint.sourceHash ?? null,
               status: "ok",
+              resultJson: checkpoint.resultJson ?? null,
               projectedAt: new Date(),
               error: null,
             },
@@ -151,7 +154,11 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
       });
     },
 
-    async getState(documentId: string, mappingName: string): Promise<ProjectionStateRecord | null> {
+    async getState(
+      documentId: string,
+      mappingName: string,
+      mappingVersion?: number,
+    ): Promise<ProjectionStateRecord | null> {
       const rows = await db
         .select()
         .from(yormProjectionStateMysql)
@@ -159,8 +166,12 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
           and(
             eq(yormProjectionStateMysql.documentId, documentId),
             eq(yormProjectionStateMysql.mappingName, mappingName),
+            mappingVersion === undefined
+              ? undefined
+              : eq(yormProjectionStateMysql.mappingVersion, mappingVersion),
           ),
         )
+        .orderBy(desc(yormProjectionStateMysql.mappingVersion))
         .limit(1);
       const row = rows[0];
       return row ? toStateRecord(row) : null;
@@ -182,15 +193,18 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
           mappingName: checkpoint.mappingName,
           mappingVersion: checkpoint.mappingVersion,
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+          sourceHash: checkpoint.sourceHash ?? null,
           status: "error",
+          resultJson: checkpoint.resultJson ?? null,
           projectedAt: new Date(),
           error,
         })
         .onDuplicateKeyUpdate({
           set: {
-            mappingVersion: checkpoint.mappingVersion,
             sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+            sourceHash: checkpoint.sourceHash ?? null,
             status: "error",
+            resultJson: checkpoint.resultJson ?? null,
             projectedAt: new Date(),
             error,
           },

@@ -5,6 +5,7 @@ import {
   many,
   one,
   planProjection,
+  state,
   type ProjectionPlan,
   type Row,
   type RowKey,
@@ -42,6 +43,36 @@ const patientMapping = defineMapping<FakePatient>({
       scope: ({ object }) => ({ patient_id: object.id }),
     }),
   ],
+});
+
+it("plans a state-only JSON projection checkpoint without relational writes", () => {
+  const mapping = defineMapping<FakePatient>({
+    name: "fake.reporting",
+    version: 7,
+    documentType: "Patient",
+    projections: [
+      state({
+        values: ({ object }) => ({
+          active: object.active ?? null,
+          birth_date: object.birthDate ?? null,
+        }),
+      }),
+    ],
+  });
+  const plan = planProjection(mapping, {
+    object: { id: "1", active: true, birthDate: "2026-01-01" },
+    documentId: "1",
+    documentVersion: 3,
+    origin: "migration",
+    sourceHash: "abc123",
+  });
+  expect(plan.operations).toEqual([]);
+  expect(plan.checkpoint).toMatchObject({
+    mappingVersion: 7,
+    sourceDocumentVersion: 3,
+    sourceHash: "abc123",
+    resultJson: { active: true, birth_date: "2026-01-01" },
+  });
 });
 
 const patient: FakePatient = {

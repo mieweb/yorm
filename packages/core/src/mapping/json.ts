@@ -1,4 +1,4 @@
-import { defineMapping, many, one } from "./index.js";
+import { defineMapping, many, one, state } from "./index.js";
 import type { Mapping, Row, RowKey, Scalar } from "./index.js";
 
 export interface ProjectionSource {
@@ -20,7 +20,8 @@ interface ProjectionTarget {
 export interface ProjectionDefinition {
   documentType: string;
   projections: Array<
-    ProjectionTarget & ({ kind: "one" } | { kind: "many"; rows: ProjectionSource })
+    | (ProjectionTarget & ({ kind: "one" } | { kind: "many"; rows: ProjectionSource }))
+    | { kind: "state"; fields: Record<string, ProjectionField> }
   >;
 }
 
@@ -49,6 +50,15 @@ export interface ProjectionDefinitionPolicy {
   documents: Readonly<Record<string, Readonly<Record<string, ProjectionTargetPolicy>>>>;
   /** Trusted pure functions; each receives only its approved source value. */
   transforms?: Readonly<Record<string, (value: unknown) => unknown>>;
+  states?: Readonly<
+    Record<
+      string,
+      {
+        fields?: readonly string[];
+        sources: ProjectionSources;
+      }
+    >
+  >;
 }
 
 const DOCUMENT_ID = "$documentId";
@@ -193,6 +203,44 @@ function prepareTarget(
   documentType: string,
   at: string,
 ) {
+  if (dataAt(value, "kind") === "state") {
+    const input = record(value, at, ["kind", "fields"]);
+    const target = own(policy.states, documentType);
+    if (!target) invalid(at, "unapproved state projection");
+    const fields: Record<string, ProjectionField> = {};
+    const readers = new Map<string, (object: unknown) => Scalar>();
+    const fieldsInput = record(input.fields, `${at}.fields`);
+    if (!Object.keys(fieldsInput).length) invalid(`${at}.fields`, "expected at least one field");
+    for (const column of Object.keys(fieldsInput).sort()) {
+      const fieldAt = `${at}.fields.${column}`;
+      name(column, fieldAt, TOKEN);
+      if (target.fields && !target.fields.includes(column)) {
+        invalid(fieldAt, "unapproved state field");
+      }
+      const field = record(fieldsInput[column], fieldAt, ["from", "transform", "type"]);
+      const rule = source(field, fieldAt);
+      if (!own(target.sources, rule.from)?.includes(rule.transform ?? null)) {
+        invalid(fieldAt, "unapproved source path or transform");
+      }
+      const type = dataAt(field, "type");
+      const convert = converter(type, `${fieldAt}.type`);
+      fields[column] = { ...rule, type: type as string };
+      const read = reader(rule, policy, fieldAt);
+      readers.set(column, (object) => {
+        const value = read(object);
+        return value == null ? null : convert(value);
+      });
+    }
+    return {
+      definition: { kind: "state" as const, fields },
+      projection: state({
+        values: ({ object }) =>
+          Object.fromEntries(
+            [...readers].map(([column, read]) => [column, read(object)]),
+          ),
+      }),
+    };
+  }
   const input = record(value, at, ["kind", "table", "key", "jsonColumn", "fields", "rows"]);
   const kind = input.kind;
   if (kind !== "one" && kind !== "many") invalid(`${at}.kind`, "expected one or many");
@@ -352,13 +400,19 @@ function prepare(input: unknown, policy: ProjectionDefinitionPolicy) {
   if (Reflect.ownKeys(projections).length !== projections.length + 1)
     invalid("projections", "expected a dense JSON array without extra properties");
   const tables = new Set<string>();
+  let stateProjection = false;
   const targets = Array.from({ length: projections.length }, (_, i) => {
     const at = `projections[${i}]`;
     const target = prepareTarget(dataAt(projections, String(i)), policy, documentType, at);
-    const table = target.definition.table.toLowerCase();
-    if (tables.has(table))
-      invalid(at, "a destination table can have only one writer per definition");
-    tables.add(table);
+    if (target.definition.kind !== "state") {
+      const table = target.definition.table.toLowerCase();
+      if (tables.has(table))
+        invalid(at, "a destination table can have only one writer per definition");
+      tables.add(table);
+    } else {
+      if (stateProjection) invalid(at, "a definition can have only one state projection");
+      stateProjection = true;
+    }
     return target;
   });
   return { documentType, targets };

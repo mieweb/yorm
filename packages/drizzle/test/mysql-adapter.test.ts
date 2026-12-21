@@ -186,10 +186,19 @@ it.skipIf(!url)(
 );
 
 describe("YORM_MYSQL_DDL", () => {
-  it("creates the four system tables", () => {
-    expect(YORM_MYSQL_DDL).toHaveLength(4);
+  it("creates the reusable system tables", () => {
+    expect(YORM_MYSQL_DDL).toHaveLength(5);
     expect(YORM_MYSQL_DDL.join("\n")).toMatch(
       /CREATE TABLE IF NOT EXISTS yorm_projection \([\s\S]*definition_json JSON NOT NULL,[\s\S]*PRIMARY KEY \(mapping_name, mapping_version\)/,
+    );
+    expect(YORM_MYSQL_DDL.join("\n")).toMatch(
+      /CREATE TABLE IF NOT EXISTS yorm_projection_generation \([\s\S]*state_json JSON NOT NULL/,
+    );
+    expect(YORM_MYSQL_DDL.join("\n")).toContain(
+      "scope_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin",
+    );
+    expect(YORM_MYSQL_DDL.find(sql => sql.includes("CREATE TABLE IF NOT EXISTS yorm_projection_state"))).toContain(
+      "mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin",
     );
   });
 });
