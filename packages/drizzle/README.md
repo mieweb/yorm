@@ -52,9 +52,9 @@ Implements the core `DocumentStore` contract on `yorm_document` /
 update log, `listUpdates` ordered by version with `sinceVersion` filtering,
 and `listDocuments` for replay.
 
-> Note: core's `DocumentUpdate` carries no `documentType`, so updates are
-> keyed by `documentId` alone; `yorm_update.document_type` is nullable and
-> reserved.
+Updates require `documentType` and `documentId`. Legacy rows with a NULL
+`document_type` are retained but excluded from typed history. Backfill them
+only when an authoritative source identifies their type; IDs can be shared.
 
 ### `drizzleProjectionStore(db, options?)`
 

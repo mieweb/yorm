@@ -67,6 +67,7 @@ export function drizzleMysqlDocumentStore<TSchema extends Record<string, unknown
     async appendUpdate(update: DocumentUpdate): Promise<void> {
       await db.insert(yormUpdateMysql).values({
         documentId: update.documentId,
+        documentType: update.documentType,
         documentVersion: update.documentVersion,
         encodedUpdate: toBuffer(update.encodedUpdate),
         actor: update.actor ?? null,
@@ -75,16 +76,12 @@ export function drizzleMysqlDocumentStore<TSchema extends Record<string, unknown
       });
     },
 
-    async listUpdates(_type: string, id: string, sinceVersion?: number): Promise<DocumentUpdate[]> {
-      // Core's DocumentUpdate carries no documentType, so updates are keyed
-      // by documentId alone (see yorm_update.document_type in schema.ts).
-      const condition =
-        sinceVersion === undefined
-          ? eq(yormUpdateMysql.documentId, id)
-          : and(
-              eq(yormUpdateMysql.documentId, id),
-              gt(yormUpdateMysql.documentVersion, sinceVersion),
-            );
+    async listUpdates(type: string, id: string, sinceVersion?: number): Promise<DocumentUpdate[]> {
+      const condition = and(
+        eq(yormUpdateMysql.documentType, type),
+        eq(yormUpdateMysql.documentId, id),
+        sinceVersion === undefined ? undefined : gt(yormUpdateMysql.documentVersion, sinceVersion),
+      );
       const rows = await db
         .select()
         .from(yormUpdateMysql)
@@ -92,6 +89,7 @@ export function drizzleMysqlDocumentStore<TSchema extends Record<string, unknown
         .orderBy(asc(yormUpdateMysql.documentVersion));
       return rows.map((row) => {
         const update: DocumentUpdate = {
+          documentType: type,
           documentId: row.documentId,
           documentVersion: row.documentVersion,
           encodedUpdate: new Uint8Array(row.encodedUpdate),

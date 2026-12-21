@@ -29,11 +29,7 @@ export const yormDocument = sqliteTable(
 export const yormUpdate = sqliteTable("yorm_update", {
   updateId: integer("update_id").primaryKey({ autoIncrement: true }),
   documentId: text("document_id").notNull(),
-  /**
-   * Nullable: core's `DocumentUpdate` carries no `documentType`, so
-   * `appendUpdate` cannot populate it. Reserved for future use; updates are
-   * addressed by `document_id` alone.
-   */
+  /** Nullable only for legacy entries with unknown document type. */
   documentType: text("document_type"),
   documentVersion: integer("document_version").notNull(),
   encodedUpdate: blob("encoded_update", { mode: "buffer" }).notNull(),

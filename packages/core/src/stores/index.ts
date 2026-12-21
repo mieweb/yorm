@@ -21,6 +21,7 @@ export interface StoredDocument {
 /** One persisted incremental document update. */
 export interface DocumentUpdate {
   documentId: string;
+  documentType: string;
   /** The document version this update produced. */
   documentVersion: number;
   /** Encoded incremental Yjs update (opaque to core). */

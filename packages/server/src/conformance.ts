@@ -189,9 +189,9 @@ function memoryStores(): { documents: DocumentStore; projections: ProjectionStor
       async appendUpdate(update) {
         updates.push(update);
       },
-      async listUpdates(_type, id, sinceVersion = 0) {
+      async listUpdates(type, id, sinceVersion = 0) {
         return updates.filter(
-          (update) => update.documentId === id && update.documentVersion > sinceVersion,
+          (update) => update.documentType === type && update.documentId === id && update.documentVersion > sinceVersion,
         );
       },
       async listDocuments(type) {

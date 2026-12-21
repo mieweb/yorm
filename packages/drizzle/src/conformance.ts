@@ -137,6 +137,7 @@ function storedDocument(
 
 function documentUpdate(id: string, version: number, payload: number[]): DocumentUpdate {
   return {
+    documentType: "SampleContact",
     documentId: id,
     documentVersion: version,
     encodedUpdate: Uint8Array.from(payload),
@@ -216,6 +217,10 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
           await documents.appendUpdate(documentUpdate("doc-1", 1, [1]));
           await documents.appendUpdate(documentUpdate("doc-1", 3, [3]));
           await documents.appendUpdate(documentUpdate("other-doc", 1, [42]));
+          await documents.appendUpdate({ ...documentUpdate("doc-1", 2, [99]), documentType: "OtherType" });
+          const other = await documents.listUpdates("OtherType", "doc-1");
+          expect(other.map((u) => byteArray(u.encodedUpdate))).toEqual([[99]]);
+          expect(other[0]!.documentType).toBe("OtherType");
 
           const all = await documents.listUpdates("SampleContact", "doc-1");
           expect(all.map((u) => u.documentVersion)).toEqual([1, 2, 3]);
