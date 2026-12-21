@@ -60,8 +60,14 @@ export interface ManyProjection<T> {
   scope?: (ctx: MappingContext<T>) => RowKey;
 }
 
+/** Stores the projection result in YORM's reusable projection state. */
+export interface StateProjection<T> {
+  kind: "state";
+  values: (ctx: MappingContext<T>) => Row;
+}
+
 /** Any projection accepted by {@link defineMapping}. */
-export type Projection<T> = OneProjection<T> | ManyProjection<T>;
+export type Projection<T> = OneProjection<T> | ManyProjection<T> | StateProjection<T>;
 
 /** Creates a single-row projection. See {@link OneProjection}. */
 export function one<T>(
@@ -89,6 +95,13 @@ export function many<T>(
   return projection;
 }
 
+/** Creates a state-only projection. */
+export function state<T>(cfg: {
+  values: (ctx: MappingContext<T>) => Row;
+}): StateProjection<T> {
+  return { kind: "state", values: cfg.values };
+}
+
 /**
  * How data flows through the mapping:
  * - `forward` — document → rows only (default)
@@ -112,7 +125,7 @@ export interface Mapping<T = unknown> {
   /** Data-flow direction. Defaults to `"forward"`. */
   direction: MappingDirection;
   /** Projections evaluated in declaration order. */
-  projections: Array<OneProjection<T> | ManyProjection<T>>;
+  projections: Array<Projection<T>>;
 }
 
 /**
@@ -126,7 +139,7 @@ export function defineMapping<T>(cfg: {
   version: number;
   documentType: string;
   direction?: MappingDirection;
-  projections: Array<OneProjection<T> | ManyProjection<T>>;
+  projections: Array<Projection<T>>;
 }): Mapping<T> {
   if (typeof cfg.name !== "string" || cfg.name.length === 0) {
     throw new Error("defineMapping: name must be a non-empty string");
@@ -140,6 +153,7 @@ export function defineMapping<T>(cfg: {
     throw new Error(`defineMapping "${cfg.name}": at least one projection is required`);
   }
   const oneTables = new Set<string>();
+  let stateProjections = 0;
   for (const projection of cfg.projections) {
     if (projection.kind === "one") {
       const table = tableName(projection.table);
@@ -149,11 +163,16 @@ export function defineMapping<T>(cfg: {
         );
       }
       oneTables.add(table);
+    } else if (projection.kind === "state") {
+      stateProjections += 1;
     }
+  }
+  if (stateProjections > 1) {
+    throw new Error(`defineMapping "${cfg.name}": at most one state() projection is allowed`);
   }
   const projections = Object.freeze(
     cfg.projections.map((projection) => Object.freeze({ ...projection })),
-  ) as unknown as Array<OneProjection<T> | ManyProjection<T>>;
+  ) as unknown as Array<Projection<T>>;
   return Object.freeze({
     name: cfg.name,
     version: cfg.version,

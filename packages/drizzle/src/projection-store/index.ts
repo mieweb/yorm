@@ -16,7 +16,7 @@ import type {
   UpsertOperation,
 } from "@yorm/core";
 import type { SQL } from "drizzle-orm";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { yormProjectionState } from "../schema.js";
@@ -129,16 +129,23 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
             mappingName: checkpoint.mappingName,
             mappingVersion: checkpoint.mappingVersion,
             sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+            sourceHash: checkpoint.sourceHash ?? null,
             status: "ok",
+            resultJson: checkpoint.resultJson ?? null,
             projectedAt: new Date(),
             error: null,
           })
           .onConflictDoUpdate({
-            target: [yormProjectionState.documentId, yormProjectionState.mappingName],
+            target: [
+              yormProjectionState.documentId,
+              yormProjectionState.mappingName,
+              yormProjectionState.mappingVersion,
+            ],
             set: {
-              mappingVersion: checkpoint.mappingVersion,
               sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+              sourceHash: checkpoint.sourceHash ?? null,
               status: "ok",
+              resultJson: checkpoint.resultJson ?? null,
               projectedAt: new Date(),
               error: null,
             },
@@ -157,17 +164,26 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
       });
     },
 
-    async getState(documentId: string, mappingName: string): Promise<ProjectionStateRecord | null> {
-      const rows = await db
+    async getState(
+      documentId: string,
+      mappingName: string,
+      mappingVersion?: number,
+    ): Promise<ProjectionStateRecord | null> {
+      const query = db
         .select()
         .from(yormProjectionState)
         .where(
           and(
             eq(yormProjectionState.documentId, documentId),
             eq(yormProjectionState.mappingName, mappingName),
+            mappingVersion === undefined
+              ? undefined
+              : eq(yormProjectionState.mappingVersion, mappingVersion),
           ),
         )
+        .orderBy(desc(yormProjectionState.mappingVersion))
         .limit(1);
+      const rows = await query;
       const row = rows[0];
       return row ? toStateRecord(row) : null;
     },
@@ -188,16 +204,23 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
           mappingName: checkpoint.mappingName,
           mappingVersion: checkpoint.mappingVersion,
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+          sourceHash: checkpoint.sourceHash ?? null,
           status: "error",
+          resultJson: checkpoint.resultJson ?? null,
           projectedAt: new Date(),
           error,
         })
         .onConflictDoUpdate({
-          target: [yormProjectionState.documentId, yormProjectionState.mappingName],
+          target: [
+            yormProjectionState.documentId,
+            yormProjectionState.mappingName,
+            yormProjectionState.mappingVersion,
+          ],
           set: {
-            mappingVersion: checkpoint.mappingVersion,
             sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+            sourceHash: checkpoint.sourceHash ?? null,
             status: "error",
+            resultJson: checkpoint.resultJson ?? null,
             projectedAt: new Date(),
             error,
           },

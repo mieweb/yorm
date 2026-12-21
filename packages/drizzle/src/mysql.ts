@@ -17,8 +17,8 @@ import type { DrizzleProjectionStoreOptions } from "./projection-store/shared.js
 /** DDL for the YORM system tables (idempotent; exported for reuse in tests and tooling). */
 export const YORM_MYSQL_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS yorm_document (
-    document_id VARCHAR(191) NOT NULL,
-    document_type VARCHAR(191) NOT NULL,
+    document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    document_type VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     encoded_state LONGBLOB NOT NULL,
     document_version INT NOT NULL,
     created_at DATETIME(3) NOT NULL,
@@ -27,8 +27,8 @@ export const YORM_MYSQL_DDL: readonly string[] = [
   )`,
   `CREATE TABLE IF NOT EXISTS yorm_update (
     update_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    document_id VARCHAR(191) NOT NULL,
-    document_type VARCHAR(191),
+    document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    document_type VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
     document_version INT NOT NULL,
     encoded_update LONGBLOB NOT NULL,
     actor VARCHAR(191),
@@ -37,15 +37,33 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     INDEX yorm_update_document (document_id, document_version)
   )`,
   `CREATE TABLE IF NOT EXISTS yorm_projection_state (
-    document_id VARCHAR(191) NOT NULL,
-    mapping_name VARCHAR(191) NOT NULL,
+    document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     mapping_version INT NOT NULL,
     source_document_version INT NOT NULL,
+    source_hash VARCHAR(64),
     status VARCHAR(8) NOT NULL,
+    result_json JSON,
     projected_at DATETIME(3) NOT NULL,
     error TEXT,
-    PRIMARY KEY (document_id, mapping_name)
+    PRIMARY KEY (document_id, mapping_name, mapping_version)
   )`,
+  `CREATE TABLE IF NOT EXISTS yorm_projection (
+    mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    mapping_version INT NOT NULL,
+    definition_json JSON NOT NULL,
+    PRIMARY KEY (mapping_name, mapping_version)
+  ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS yorm_projection_generation (
+    scope_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    mapping_version INT NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    state_json JSON NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    updated_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (scope_name, mapping_name, mapping_version)
+  ) ENGINE=InnoDB`,
 ];
 
 export interface MysqlAdapterOptions {
@@ -68,6 +86,56 @@ export interface MysqlAdapter {
   /** Creates the `yorm_*` system tables (CREATE TABLE IF NOT EXISTS). */
   migrate(): Promise<void>;
   close(): Promise<void>;
+}
+
+export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
+  for (const [table, columns] of [
+    ["yorm_document", ["document_id", "document_type"]],
+    ["yorm_update", ["document_id", "document_type"]],
+  ] as const) {
+    const [metadata] = await pool.query<mysql.RowDataPacket[]>(
+      "SELECT COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
+      [table],
+    );
+    for (const column of columns) {
+      if (metadata.find((row) => row.COLUMN_NAME === column)?.COLLATION_NAME === "utf8mb4_bin") continue;
+      await pool.query(
+        `ALTER TABLE ${table} MODIFY ${column} VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` +
+          (column === "document_id" ? " NOT NULL" : table === "yorm_document" ? " NOT NULL" : " NULL"),
+      );
+    }
+  }
+  const [columns] = await pool.query<mysql.RowDataPacket[]>(
+    "SELECT COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='yorm_projection_state'",
+  );
+  const names = new Set(columns.map((row) => String(row.COLUMN_NAME)));
+  for (const [column, ddl] of [
+    ["source_hash", "ALTER TABLE yorm_projection_state ADD COLUMN source_hash VARCHAR(64) NULL"],
+    ["result_json", "ALTER TABLE yorm_projection_state ADD COLUMN result_json JSON NULL"],
+  ] as const) {
+    if (!names.has(column)) await pool.query(ddl);
+  }
+  if (columns.find((row) => row.COLUMN_NAME === "document_id")?.COLLATION_NAME !== "utf8mb4_bin") {
+    await pool.query(
+      "ALTER TABLE yorm_projection_state MODIFY document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
+    );
+  }
+  if (columns.find((row) => row.COLUMN_NAME === "mapping_name")?.COLLATION_NAME !== "ascii_bin") {
+    await pool.query(
+      "ALTER TABLE yorm_projection_state MODIFY mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+    );
+  }
+  const [keys] = await pool.query<mysql.RowDataPacket[]>(
+    "SHOW INDEX FROM yorm_projection_state WHERE Key_name='PRIMARY'",
+  );
+  const primary = keys
+    .sort((left, right) => Number(left.Seq_in_index) - Number(right.Seq_in_index))
+    .map((row) => String(row.Column_name));
+  if (primary.join(",") !== "document_id,mapping_name,mapping_version") {
+    await pool.query(
+      "ALTER TABLE yorm_projection_state DROP PRIMARY KEY, ADD PRIMARY KEY (document_id, mapping_name, mapping_version)",
+    );
+  }
 }
 
 /** Creates a ready-to-use MySQL adapter (await `migrate()` before first use). */
@@ -104,6 +172,7 @@ export function createMysqlAdapter(options: MysqlAdapterOptions): MysqlAdapter {
     projections: drizzleMysqlProjectionStore(db, options.projections),
     async migrate() {
       for (const ddl of YORM_MYSQL_DDL) await pool.query(ddl);
+      await upgradeProjectionState(pool);
     },
     async close() {
       await pool.end();

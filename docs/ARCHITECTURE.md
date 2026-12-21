@@ -77,6 +77,11 @@ read authorization succeeds but write authorization does not. See the
 [server write-mode contract](../packages/server/README.md#write-modes--the-canonical-write-guard-planmd-m7)
 for sync and mutation enforcement.
 
+Hosts can also opt into [versioned JSON projection definitions](../packages/core/README.md#json-projection-definitions).
+The JSON compiler produces ordinary mappings for the same planner, and the optional
+[MySQL definition store](../packages/drizzle/README.md#mysql-projection-definitions)
+keeps immutable definitions separate from per-document checkpoints.
+
 ## Implemented packages
 
 All vitest counts from the current suite (218 tests total, plus 5 Playwright

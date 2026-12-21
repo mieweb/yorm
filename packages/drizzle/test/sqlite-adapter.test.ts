@@ -43,6 +43,7 @@ describe("createSqliteAdapter", () => {
       .all() as Array<{ name: string }>;
     expect(tables.map((t) => t.name).sort()).toEqual([
       "yorm_document",
+      "yorm_projection_generation",
       "yorm_projection_state",
       "yorm_update",
     ]);
@@ -50,8 +51,45 @@ describe("createSqliteAdapter", () => {
   });
 
   it("exports the system-table DDL", () => {
-    expect(YORM_SQLITE_DDL).toHaveLength(3);
+    expect(YORM_SQLITE_DDL).toHaveLength(4);
     expect(YORM_SQLITE_DDL.every((ddl) => ddl.includes("CREATE TABLE IF NOT EXISTS"))).toBe(true);
+    expect(YORM_SQLITE_DDL.join("\n")).toContain("yorm_projection_generation");
+  });
+
+  it("upgrades existing projection checkpoints without losing rows", () => {
+    const adapter = createSqliteAdapter();
+    adapter.migrate();
+    const sqlite = adapter.db.$client;
+    sqlite.exec(`
+      DROP TABLE yorm_projection_state;
+      CREATE TABLE yorm_projection_state (
+        document_id TEXT NOT NULL,
+        mapping_name TEXT NOT NULL,
+        mapping_version INTEGER NOT NULL,
+        source_document_version INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        projected_at INTEGER NOT NULL,
+        error TEXT,
+        PRIMARY KEY (document_id, mapping_name)
+      );
+      INSERT INTO yorm_projection_state
+        (document_id,mapping_name,mapping_version,source_document_version,status,projected_at)
+      VALUES ('doc-1','example.mapping',2,7,'ok',1234);
+    `);
+    adapter.migrate();
+    expect(sqlite.prepare("SELECT * FROM yorm_projection_state").get()).toMatchObject({
+      document_id: "doc-1",
+      mapping_name: "example.mapping",
+      mapping_version: 2,
+      source_document_version: 7,
+      source_hash: null,
+      result_json: null,
+      status: "ok",
+    });
+    const key = sqlite.pragma("table_info(yorm_projection_state)") as Array<{ name: string; pk: number }>;
+    expect(key.filter(column => column.pk).sort((a, b) => a.pk - b.pk).map(column => column.name))
+      .toEqual(["document_id", "mapping_name", "mapping_version"]);
+    adapter.close();
   });
 });
 

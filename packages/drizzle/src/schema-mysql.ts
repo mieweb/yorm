@@ -12,11 +12,13 @@ import {
   customType,
   datetime,
   int,
+  json,
   mysqlTable,
   primaryKey,
   text,
   varchar,
 } from "drizzle-orm/mysql-core";
+import type { ProjectionDefinition } from "@yorm/core";
 
 /** mysql-core ships no blob column; encoded Yjs state needs LONGBLOB, not VARBINARY. */
 const longblob = customType<{ data: Buffer; driverData: Buffer }>({
@@ -53,7 +55,7 @@ export const yormUpdateMysql = mysqlTable("yorm_update", {
   createdAt: datetime("created_at", { fsp: 3 }).notNull(),
 });
 
-/** One projection checkpoint per (document, mapping). */
+/** One projection checkpoint/result per (document, mapping version). */
 export const yormProjectionStateMysql = mysqlTable(
   "yorm_projection_state",
   {
@@ -61,9 +63,41 @@ export const yormProjectionStateMysql = mysqlTable(
     mappingName: varchar("mapping_name", { length: KEY }).notNull(),
     mappingVersion: int("mapping_version").notNull(),
     sourceDocumentVersion: int("source_document_version").notNull(),
+    sourceHash: varchar("source_hash", { length: 64 }),
     status: varchar("status", { length: 8 }).$type<"ok" | "error">().notNull(),
+    resultJson: json("result_json").$type<Record<string, unknown> | null>(),
     projectedAt: datetime("projected_at", { fsp: 3 }).notNull(),
     error: text("error"),
   },
-  (table) => [primaryKey({ columns: [table.documentId, table.mappingName] })],
+  (table) => [primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion] })],
+);
+
+/** Immutable definitions; distinct from per-document projection checkpoints. */
+export const yormProjectionMysql = mysqlTable(
+  "yorm_projection",
+  {
+    mappingName: varchar("mapping_name", { length: KEY }).notNull(),
+    mappingVersion: int("mapping_version").notNull(),
+    definitionJson: json("definition_json").$type<ProjectionDefinition>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.mappingName, table.mappingVersion] })],
+);
+
+/** Reusable generation/workflow state for a versioned projection. */
+export const yormProjectionGenerationMysql = mysqlTable(
+  "yorm_projection_generation",
+  {
+    scopeName: varchar("scope_name", { length: KEY }).notNull(),
+    mappingName: varchar("mapping_name", { length: KEY }).notNull(),
+    mappingVersion: int("mapping_version").notNull(),
+    status: varchar("status", { length: 16 }).notNull(),
+    stateJson: json("state_json").$type<Record<string, unknown>>().notNull(),
+    createdAt: datetime("created_at", { fsp: 3 }).notNull(),
+    updatedAt: datetime("updated_at", { fsp: 3 }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.scopeName, table.mappingName, table.mappingVersion],
+    }),
+  ],
 );

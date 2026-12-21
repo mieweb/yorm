@@ -7,6 +7,7 @@
 export const YORM_CORE_VERSION = "0.1.0";
 
 export * from "./mapping/index.js";
+export * from "./mapping/json.js";
 export * from "./planner/index.js";
 export * from "./provenance/index.js";
 export * from "./stores/index.js";

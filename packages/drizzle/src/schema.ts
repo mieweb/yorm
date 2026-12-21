@@ -42,7 +42,7 @@ export const yormUpdate = sqliteTable("yorm_update", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-/** Per-document, per-mapping projection checkpoint / status. */
+/** Per-document, per-mapping-version projection checkpoint and JSON result. */
 export const yormProjectionState = sqliteTable(
   "yorm_projection_state",
   {
@@ -50,11 +50,34 @@ export const yormProjectionState = sqliteTable(
     mappingName: text("mapping_name").notNull(),
     mappingVersion: integer("mapping_version").notNull(),
     sourceDocumentVersion: integer("source_document_version").notNull(),
+    sourceHash: text("source_hash"),
     status: text("status", { enum: ["ok", "error"] }).notNull(),
+    resultJson: text("result_json", { mode: "json" }).$type<Record<string, unknown> | null>(),
     projectedAt: integer("projected_at", { mode: "timestamp_ms" }).notNull(),
     error: text("error"),
   },
   (table) => ({
-    pk: primaryKey({ columns: [table.documentId, table.mappingName] }),
+    pk: primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion] }),
+  }),
+);
+
+/** Reusable generation/workflow state for a versioned projection. */
+export const yormProjectionGeneration = sqliteTable(
+  "yorm_projection_generation",
+  {
+    scopeName: text("scope_name").notNull(),
+    mappingName: text("mapping_name").notNull(),
+    mappingVersion: integer("mapping_version").notNull(),
+    status: text("status").notNull(),
+    stateJson: text("state_json", { mode: "json" })
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      columns: [table.scopeName, table.mappingName, table.mappingVersion],
+    }),
   }),
 );
