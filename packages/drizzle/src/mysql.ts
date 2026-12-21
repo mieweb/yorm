@@ -88,26 +88,28 @@ export interface MysqlAdapter {
   close(): Promise<void>;
 }
 
-async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
+export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
   const [columns] = await pool.query<mysql.RowDataPacket[]>(
     "SELECT COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='yorm_projection_state'",
   );
-  const names = new Set(columns.map(row => String(row.COLUMN_NAME)));
+  const names = new Set(columns.map((row) => String(row.COLUMN_NAME)));
   for (const [column, ddl] of [
     ["source_hash", "ALTER TABLE yorm_projection_state ADD COLUMN source_hash VARCHAR(64) NULL"],
     ["result_json", "ALTER TABLE yorm_projection_state ADD COLUMN result_json JSON NULL"],
   ] as const) {
     if (!names.has(column)) await pool.query(ddl);
   }
-  if (columns.find(row => row.COLUMN_NAME === "mapping_name")?.COLLATION_NAME !== "ascii_bin") {
+  if (columns.find((row) => row.COLUMN_NAME === "mapping_name")?.COLLATION_NAME !== "ascii_bin") {
     await pool.query(
       "ALTER TABLE yorm_projection_state MODIFY mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
     );
   }
   const [keys] = await pool.query<mysql.RowDataPacket[]>(
-    "SHOW INDEX FROM yorm_projection_state WHERE Key_name='PRIMARY' ORDER BY Seq_in_index",
+    "SHOW INDEX FROM yorm_projection_state WHERE Key_name='PRIMARY'",
   );
-  const primary = keys.map(row => String(row.Column_name));
+  const primary = keys
+    .sort((left, right) => Number(left.Seq_in_index) - Number(right.Seq_in_index))
+    .map((row) => String(row.Column_name));
   if (primary.join(",") !== "document_id,mapping_name,mapping_version") {
     await pool.query(
       "ALTER TABLE yorm_projection_state DROP PRIMARY KEY, ADD PRIMARY KEY (document_id, mapping_name, mapping_version)",

@@ -9,7 +9,7 @@
  * The account needs CREATE/DROP DATABASE: each test gets a fresh schema
  * (`yorm_conf_<pid>_<n>`) so runs never share state.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import mysql from "mysql2/promise";
 import {
   compileProjectionDefinition,
@@ -18,7 +18,7 @@ import {
 } from "@yorm/core";
 import type { AdapterFactory } from "../src/conformance.js";
 import { adapterConformanceTests } from "../src/conformance.js";
-import { createMysqlAdapter, YORM_MYSQL_DDL } from "../src/mysql.js";
+import { createMysqlAdapter, upgradeProjectionState, YORM_MYSQL_DDL } from "../src/mysql.js";
 import { drizzleMysqlProjectionDefinitionStore } from "../src/projection-store/definitions-mysql.js";
 
 const url = process.env.YORM_MYSQL_URL;
@@ -197,8 +197,44 @@ describe("YORM_MYSQL_DDL", () => {
     expect(YORM_MYSQL_DDL.join("\n")).toContain(
       "scope_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin",
     );
-    expect(YORM_MYSQL_DDL.find(sql => sql.includes("CREATE TABLE IF NOT EXISTS yorm_projection_state"))).toContain(
-      "mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin",
-    );
+    expect(
+      YORM_MYSQL_DDL.find((sql) =>
+        sql.includes("CREATE TABLE IF NOT EXISTS yorm_projection_state"),
+      ),
+    ).toContain("mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin");
+  });
+
+  it("uses MariaDB-compatible index inspection and sorts the primary key in JavaScript", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.startsWith("SELECT COLUMN_NAME"))
+        return [
+          [
+            {
+              COLUMN_NAME: "mapping_name",
+              COLLATION_NAME: "ascii_bin",
+            },
+            { COLUMN_NAME: "source_hash" },
+            { COLUMN_NAME: "result_json" },
+          ],
+          [],
+        ];
+      if (sql.startsWith("SHOW INDEX"))
+        return [
+          [
+            { Column_name: "mapping_version", Seq_in_index: 3 },
+            { Column_name: "document_id", Seq_in_index: 1 },
+            { Column_name: "mapping_name", Seq_in_index: 2 },
+          ],
+          [],
+        ];
+      throw new Error(`Unexpected SQL: ${sql}`);
+    });
+    await upgradeProjectionState({ query } as never);
+    expect(
+      query.mock.calls.some(
+        ([sql]) => sql === "SHOW INDEX FROM yorm_projection_state WHERE Key_name='PRIMARY'",
+      ),
+    ).toBe(true);
+    expect(query.mock.calls.some(([sql]) => sql.includes("DROP PRIMARY KEY"))).toBe(false);
   });
 });
