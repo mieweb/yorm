@@ -106,6 +106,30 @@ function applyToScratch(scratch: Y.Doc, update: Uint8Array): boolean {
     (!scratch.store.pendingDs || sameBytes(deletes, scratch.store.pendingDs));
 }
 
+function validateScratchUpdate(scratch: Y.Doc, payload: Uint8Array): boolean {
+  const knownRoots = new Set(scratch.share.values());
+  let changedUntypedRoot = false;
+  scratch.once("afterTransaction", (transaction: Y.Transaction) => {
+    for (const type of transaction.changed.keys()) {
+      let root = type;
+      while (root._item?.parent instanceof Y.AbstractType) root = root._item.parent;
+      if (root.constructor === Y.AbstractType) changedUntypedRoot = true;
+    }
+  });
+  return applyToScratch(scratch, payload) && !changedUntypedRoot &&
+    ![...scratch.share.values()].some((root) => root.constructor === Y.AbstractType && !knownRoots.has(root));
+}
+
+function isAcceptedValidation(result: unknown): boolean {
+  if (result === true) return true;
+  if ((typeof result === "object" && result !== null) || typeof result === "function") {
+    void Promise.resolve(result).catch((error: unknown) => {
+      console.error("YORM asynchronous WebSocket validator failed", error);
+    });
+  }
+  return false;
+}
+
 /**
  * Proposer-mode canonical-write guard (PLAN.md M7, decision #11).
  *
@@ -273,23 +297,19 @@ export function createWebSocketEndpoint(
 ): YormWebSocketEndpoint {
   const rooms = new Map<string, Room>();
 
-  const getRoom = async (type: string, id: string, role: string | undefined): Promise<Room> => {
+  const getRoom = async (type: string, id: string, role: string | undefined, writable: boolean): Promise<Room> => {
     const policy = policyFor(options.rolePolicies, type, role);
     // Lens rooms are per (document, role) so every socket in a room sees the
     // same derived doc; canonical rooms stay per document.
     const key = policy ? `${type}/${id}#role=${role}` : `${type}/${id}`;
+    const session = await sessions.get(type, id, writable);
     let room = rooms.get(key);
     if (!room) {
-      const session = await sessions.get(type, id);
-      // Re-check: a concurrent open may have created the room while awaiting.
-      room = rooms.get(key);
-      if (!room) {
-        const lens = policy
-          ? createPolicyLens(session, policy, { role: role!, documentType: type, documentId: id })
-          : null;
-        room = createRoom(lens ?? session, session, lens, () => rooms.delete(key));
-        rooms.set(key, room);
-      }
+      const lens = policy
+        ? createPolicyLens(session, policy, { role: role!, documentType: type, documentId: id })
+        : null;
+      room = createRoom(lens ?? session, session, lens, () => rooms.delete(key));
+      rooms.set(key, room);
     }
     return room;
   };
@@ -316,7 +336,7 @@ export function createWebSocketEndpoint(
         return refuse("forbidden");
       }
       const guardCanonical = scope === "proposals";
-      const room = await getRoom(type, id, hasLens ? role : undefined);
+      const room = await getRoom(type, id, hasLens ? role : undefined, writable);
       const policy = policyFromQuery(request.query("policy"), request.query("idleMs"));
 
       return {
@@ -394,14 +414,13 @@ export function createWebSocketEndpoint(
                       }
                       Y.applyUpdate(scratch, Y.encodeStateAsUpdate(room.session.doc));
                       if (
-                        !applyToScratch(scratch, payload) ||
-                        [...scratch.share.values()].some((root) => root.constructor === Y.AbstractType) ||
-                        options.onValidateSyncUpdate(
+                        !validateScratchUpdate(scratch, payload) ||
+                        !isAcceptedValidation(options.onValidateSyncUpdate(
                           request,
                           { type, id },
                           room.session.doc,
                           scratch,
-                        ) !== true
+                        ))
                       ) {
                         socket.close(1008, "document update refused");
                         return;

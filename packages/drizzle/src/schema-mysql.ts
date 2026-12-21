@@ -74,6 +74,7 @@ export const yormUpdateMysql = mysqlTable("yorm_update", {
 export const yormProjectionStateMysql = mysqlTable(
   "yorm_projection_state",
   {
+    documentType: identity("document_type").notNull(),
     documentId: identity("document_id").notNull(),
     mappingName: identity("mapping_name").notNull(),
     mappingVersion: int("mapping_version").notNull(),
@@ -85,7 +86,7 @@ export const yormProjectionStateMysql = mysqlTable(
     error: text("error"),
   },
   (table) => [
-    primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion] }),
+    primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion, table.documentType] }),
     index("yorm_projection_state_mapping").on(table.mappingName, table.mappingVersion, table.documentId),
   ],
 );

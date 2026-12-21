@@ -114,6 +114,7 @@ export function buildKeepRows(
 
 /** The shape both dialects' `yorm_projection_state` rows share. */
 export interface ProjectionStateRow {
+  documentType: string;
   documentId: string;
   mappingName: string;
   mappingVersion: number;
@@ -128,6 +129,7 @@ export interface ProjectionStateRow {
 /** Maps a `yorm_projection_state` row to the core record shape. */
 export function toStateRecord(row: ProjectionStateRow): ProjectionStateRecord {
   return {
+    documentType: row.documentType,
     documentId: row.documentId,
     mappingName: row.mappingName,
     mappingVersion: row.mappingVersion,

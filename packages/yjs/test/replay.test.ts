@@ -234,7 +234,7 @@ describe("retryFailedProjections", () => {
     // A minimal store implementing only the REQUIRED ProjectionStore members.
     const minimal: ProjectionStore = {
       applyPlan: (plan) => base.applyPlan(plan),
-      getState: (documentId, mappingName) => base.getState(documentId, mappingName),
+      getState: (...args) => base.getState(...args),
       recordFailure: (checkpoint, error) => base.recordFailure(checkpoint, error),
     };
     const yorm: Yorm = createYorm({

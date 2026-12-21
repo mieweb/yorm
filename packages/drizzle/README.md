@@ -56,6 +56,14 @@ Updates require `documentType` and `documentId`. Legacy rows with a NULL
 `document_type` are retained but excluded from typed history. Backfill them
 only when an authoritative source identifies their type; IDs can be shared.
 
+Checkpoint lookups use `getState(documentType, documentId, mappingName, mappingVersion?)`.
+Before upgrading an existing schema, stop writers and back up the database.
+Legacy checkpoints are assigned a type only when exactly one stored document
+has that ID. If an ID is missing or shared, the upgrade stops without deleting
+the checkpoint: assign its type using an authoritative source before retrying.
+Projection destination keys must also distinguish types if mappings for
+multiple types write to the same table.
+
 ### `drizzleProjectionStore(db, options?)`
 
 Implements the core `ProjectionStore` contract:

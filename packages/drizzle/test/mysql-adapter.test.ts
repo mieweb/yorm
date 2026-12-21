@@ -205,6 +205,32 @@ it.skipIf(!url)("keeps Unicode checkpoint names and trailing spaces distinct", a
   }
 });
 
+it.skipIf(!url)("preserves legacy checkpoints and refuses ambiguous type assignments", async () => {
+  const adapter = await createTestAdapter();
+  try {
+    await adapter.migrate();
+    await adapter.pool.query(`ALTER TABLE yorm_projection_state
+      DROP PRIMARY KEY, DROP COLUMN document_type,
+      ADD PRIMARY KEY (document_id, mapping_name, mapping_version)`);
+    await adapter.pool.query(`INSERT INTO yorm_projection_state
+      (document_id, mapping_name, mapping_version, source_document_version, status, result_json, projected_at)
+      VALUES ('shared', 'report', 1, 2, 'ok', '{"count":3}', NOW(3))`);
+    for (const documentType of ["Contact", "Other"]) {
+      await adapter.documents.saveSnapshot({
+        documentType, documentId: "shared", documentVersion: 2,
+        encodedState: new Uint8Array(), createdAt: new Date(), updatedAt: new Date(),
+      });
+    }
+    await expect(adapter.migrate()).rejects.toThrow(/ambiguous/);
+    await adapter.pool.query("DELETE FROM yorm_document WHERE document_type = 'Other'");
+    await adapter.migrate();
+    expect(await adapter.projections.getState("Contact", "shared", "report", 1))
+      .toMatchObject({ resultJson: { count: 3 }, sourceDocumentVersion: 2 });
+  } finally {
+    await adapter.close();
+  }
+});
+
 describe("YORM_MYSQL_DDL", () => {
   it("checks the byte limit before binding variable-width IDs", () => {
     const id = "é".repeat(382);
@@ -260,6 +286,7 @@ describe("YORM_MYSQL_DDL", () => {
             },
             { COLUMN_NAME: "source_hash" },
             { COLUMN_NAME: "result_json" },
+            { COLUMN_NAME: "document_type" },
           ],
           [],
         ];
@@ -267,6 +294,7 @@ describe("YORM_MYSQL_DDL", () => {
         return [
           [
             { Column_name: "mapping_version", Seq_in_index: 3 },
+            { Column_name: "document_type", Seq_in_index: 4 },
             { Column_name: "document_id", Seq_in_index: 1 },
             { Column_name: "mapping_name", Seq_in_index: 2 },
           ],

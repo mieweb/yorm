@@ -62,7 +62,8 @@ export function fakeProjectionStore(): FakeProjectionStore {
     states,
     async applyPlan(plan) {
       plans.push(plan);
-      states.set(`${plan.documentId}/${plan.mapping}`, {
+      states.set(JSON.stringify([plan.documentType, plan.documentId, plan.mapping]), {
+        documentType: plan.documentType,
         documentId: plan.documentId,
         mappingName: plan.checkpoint.mappingName,
         mappingVersion: plan.checkpoint.mappingVersion,
@@ -71,9 +72,10 @@ export function fakeProjectionStore(): FakeProjectionStore {
         projectedAt: new Date(),
       });
     },
-    async getState(documentId, mappingName) {
+    async getState(documentType, documentId, mappingName, mappingVersion) {
       for (const state of states.values()) {
-        if (state.documentId === documentId && state.mappingName === mappingName) {
+        if (state.documentType === documentType && state.documentId === documentId && state.mappingName === mappingName &&
+            (mappingVersion === undefined || state.mappingVersion === mappingVersion)) {
           return state;
         }
       }

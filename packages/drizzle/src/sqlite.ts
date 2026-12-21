@@ -36,6 +36,7 @@ export const YORM_SQLITE_DDL: readonly string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS yorm_projection_state (
+    document_type TEXT NOT NULL,
     document_id TEXT NOT NULL,
     mapping_name TEXT NOT NULL,
     mapping_version INTEGER NOT NULL,
@@ -45,7 +46,7 @@ export const YORM_SQLITE_DDL: readonly string[] = [
     result_json TEXT,
     projected_at INTEGER NOT NULL,
     error TEXT,
-    PRIMARY KEY (document_id, mapping_name, mapping_version)
+    PRIMARY KEY (document_id, mapping_name, mapping_version, document_type)
   )`,
   `CREATE TABLE IF NOT EXISTS yorm_projection_generation (
     scope_name TEXT NOT NULL,
@@ -91,7 +92,24 @@ function rebuildProjectionStateIfNeeded(sqlite: Database.Database): void {
     .map(column => column.name)
     .join(",");
   if (names.has("source_hash") && names.has("result_json") &&
-      generationKeyed === "document_id,mapping_name,mapping_version") return;
+      generationKeyed === "document_id,mapping_name,mapping_version,document_type") return;
+  const definition = sqlite.prepare(
+    "SELECT sql FROM sqlite_schema WHERE name = 'yorm_projection_state'",
+  ).pluck().get() as string;
+  // Only rebuild the known legacy shape; refuse custom constraints and columns.
+  const expected = new Set([
+    "document_id text not null", "mapping_name text not null", "mapping_version integer not null",
+    "source_document_version integer not null", "source_hash text", "status text not null",
+    "result_json text", "projected_at integer not null", "error text", "document_type text",
+    "document_type text not null",
+  ]);
+  const body = definition.slice(definition.indexOf("(") + 1).replace(
+    /,\s*primary\s+key\s*\(\s*document_id\s*,\s*mapping_name(?:\s*,\s*mapping_version)?\s*\)\s*\)\s*$/i,
+    "",
+  );
+  if (!body.split(",").every((column) => expected.has(column.trim().toLowerCase().replace(/\s+/g, " ")))) {
+    throw new Error("Unsupported checkpoint schema; migrate custom columns or constraints before rebuilding");
+  }
   const sourceHash = names.has("source_hash") ? "source_hash" : "NULL";
   const resultJson = names.has("result_json") ? "result_json" : "NULL";
     const attached = sqlite.prepare(`
@@ -109,8 +127,16 @@ function rebuildProjectionStateIfNeeded(sqlite: Database.Database): void {
     if (reference) {
       throw new Error(`Migrate the foreign key from ${reference} to yorm_projection_state before rebuilding checkpoints`);
     }
+    const currentType = names.has("document_type") ? "s.document_type" : "NULL";
+    const matches = "(SELECT COUNT(*) FROM yorm_document AS d WHERE d.document_id = s.document_id)";
+    const unresolved = sqlite.prepare(`
+      SELECT 1 FROM yorm_projection_state AS s
+      WHERE ${currentType} IS NULL AND ${matches} <> 1 LIMIT 1
+    `).get();
+    if (unresolved) throw new Error("Assign document types to ambiguous or orphaned projection checkpoints before migrating");
     sqlite.exec(`
     CREATE TABLE yorm_projection_state_new (
+      document_type TEXT NOT NULL,
       document_id TEXT NOT NULL,
       mapping_name TEXT NOT NULL,
       mapping_version INTEGER NOT NULL,
@@ -120,15 +146,16 @@ function rebuildProjectionStateIfNeeded(sqlite: Database.Database): void {
       result_json TEXT,
       projected_at INTEGER NOT NULL,
       error TEXT,
-      PRIMARY KEY (document_id, mapping_name, mapping_version)
+      PRIMARY KEY (document_id, mapping_name, mapping_version, document_type)
     );
     INSERT INTO yorm_projection_state_new (
-      document_id, mapping_name, mapping_version, source_document_version,
+      document_type, document_id, mapping_name, mapping_version, source_document_version,
       source_hash, status, result_json, projected_at, error
     )
-    SELECT document_id, mapping_name, mapping_version, source_document_version,
+    SELECT coalesce(${currentType}, (SELECT d.document_type FROM yorm_document AS d WHERE d.document_id = s.document_id)),
+           document_id, mapping_name, mapping_version, source_document_version,
            ${sourceHash}, status, ${resultJson}, projected_at, error
-    FROM yorm_projection_state;
+    FROM yorm_projection_state AS s;
     DROP TABLE yorm_projection_state;
     ALTER TABLE yorm_projection_state_new RENAME TO yorm_projection_state;
   `);

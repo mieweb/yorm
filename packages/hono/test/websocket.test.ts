@@ -50,6 +50,16 @@ describe("@yorm/hono WebSocket route", () => {
       mappings: [patientMapping],
     });
     const rootSession = await yorm.open("Patient", "root-types");
+    const policySession = await yorm.open("Patient", "read-only-policy");
+    policySession.setPolicy({ kind: "explicit" });
+    await policySession.write({ id: "read-only-policy", name: "Pending" });
+    const legacy = new Y.Doc();
+    legacy.getMap("legacy").set("untouched", true);
+    await documents.saveSnapshot({
+      documentId: "legacy-roots", documentType: "Patient", documentVersion: 1,
+      encodedState: Y.encodeStateAsUpdate(legacy), createdAt: new Date(), updatedAt: new Date(),
+    });
+    legacy.destroy();
     rootSession.doc.getMap("map");
     rootSession.doc.getArray("array");
     rootSession.doc.getText("text");
@@ -63,6 +73,7 @@ describe("@yorm/hono WebSocket route", () => {
       createHonoYorm(yorm, {
         upgradeWebSocket,
         allowReadOnlySockets: true,
+        defaultPolicy: { kind: "every-change" },
         onAuthorize: (ctx) => ctx.query("token") !== "bad",
         // Proposer-mode connections may only write the proposals subtree.
         onAuthorizeWrite: (ctx, _docRef, scope) =>
@@ -71,6 +82,10 @@ describe("@yorm/hono WebSocket route", () => {
         onValidateSyncUpdate: (ctx, _ref, before, after) => {
           if (ctx.query("guard") === "throws") {
             throw new Error("validator failed");
+          }
+          if (ctx.query("guard") === "async" && after.getMap("resource").has("name")) {
+            // JavaScript consumers can return a Promise despite the TypeScript signature.
+            return Promise.reject(new Error("async validator rejected")) as never;
           }
           if (ctx.query("guard") === "types") {
             return [...before.share].every(
@@ -202,6 +217,31 @@ describe("@yorm/hono WebSocket route", () => {
     await until(() => client.closed !== null, "throwing validator refused");
     expect(client.closed?.code).toBe(1008);
     expect((await app.request("/yorm/docs/Patient/throwing")).status).toBe(404);
+  });
+
+  it("does not apply the server policy when a read-only socket opens first", async () => {
+    const client = connect("/yorm/ws/Patient/read-only-policy?reader=yes");
+    await until(() => client.synced, "read-only socket synced");
+    expect(projections.plans.some((plan) => plan.documentId === "read-only-policy")).toBe(false);
+  });
+
+  it("refuses a rejected async validator without persisting the upload", async () => {
+    const client = connect("/yorm/ws/Patient/async-validation?guard=async");
+    await until(() => client.synced, "client synced");
+    client.doc.getMap("resource").set("name", "Not approved");
+    await until(() => client.closed !== null, "async validator refused");
+    expect(client.closed?.code).toBe(1008);
+    expect(documents.snapshots.has("Patient/async-validation")).toBe(false);
+  });
+
+  it("allows unrelated edits to documents with an unchanged untyped root", async () => {
+    const client = connect("/yorm/ws/Patient/legacy-roots");
+    await until(() => client.synced, "legacy document synced");
+    client.doc.getMap("resource").set("name", "Valid");
+    await until(() => documents.snapshots.get("Patient/legacy-roots")?.documentVersion === 2, "valid update saved");
+    client.doc.getMap("legacy").set("untouched", false);
+    await until(() => client.closed !== null, "legacy root change refused");
+    expect(documents.snapshots.get("Patient/legacy-roots")?.documentVersion).toBe(2);
   });
 
   it("refuses roots without a trusted type before whole-document validation", async () => {

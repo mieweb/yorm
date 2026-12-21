@@ -114,18 +114,28 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
   return {
     async applyPlan(plan: ProjectionPlan): Promise<void> {
       const statements: ProjectionStatement[] = [];
-      db.transaction((tx) => {
+      const applied = db.transaction((tx) => {
+        const checkpoint = plan.checkpoint;
+        const existing = tx.select({ version: yormProjectionState.sourceDocumentVersion })
+          .from(yormProjectionState)
+          .where(and(
+            eq(yormProjectionState.documentType, checkpoint.documentType),
+            eq(yormProjectionState.documentId, checkpoint.documentId),
+            eq(yormProjectionState.mappingName, checkpoint.mappingName),
+            eq(yormProjectionState.mappingVersion, checkpoint.mappingVersion),
+          )).get();
+        if (existing && existing.version > checkpoint.sourceDocumentVersion) return false;
         for (const op of plan.operations) {
           const table = resolveTable(op.table);
           const statement = op.kind === "upsert" ? buildUpsert(op, table) : buildReconcile(op, table);
           if (onCommit) statements.push(dialect.sqlToQuery(statement));
           tx.run(statement);
         }
-        const checkpoint = plan.checkpoint;
         const advance = tx
           .insert(yormProjectionState)
           .values({
             documentId: checkpoint.documentId,
+            documentType: checkpoint.documentType,
             mappingName: checkpoint.mappingName,
             mappingVersion: checkpoint.mappingVersion,
             sourceDocumentVersion: checkpoint.sourceDocumentVersion,
@@ -140,6 +150,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
               yormProjectionState.documentId,
               yormProjectionState.mappingName,
               yormProjectionState.mappingVersion,
+              yormProjectionState.documentType,
             ],
             set: {
               sourceDocumentVersion: checkpoint.sourceDocumentVersion,
@@ -152,7 +163,9 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
           });
         if (onCommit) statements.push(advance.toSQL());
         advance.run();
-      });
+        return true;
+      }, { behavior: "immediate" });
+      if (!applied) return;
       // After the transaction, so a rollback reports no statements.
       onCommit?.({
         mapping: plan.mapping,
@@ -165,6 +178,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
     },
 
     async getState(
+      documentType: string,
       documentId: string,
       mappingName: string,
       mappingVersion?: number,
@@ -174,6 +188,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
         .from(yormProjectionState)
         .where(
           and(
+            eq(yormProjectionState.documentType, documentType),
             eq(yormProjectionState.documentId, documentId),
             eq(yormProjectionState.mappingName, mappingName),
             mappingVersion === undefined
@@ -201,6 +216,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
         .insert(yormProjectionState)
         .values({
           documentId: checkpoint.documentId,
+          documentType: checkpoint.documentType,
           mappingName: checkpoint.mappingName,
           mappingVersion: checkpoint.mappingVersion,
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,
@@ -215,6 +231,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
             yormProjectionState.documentId,
             yormProjectionState.mappingName,
             yormProjectionState.mappingVersion,
+            yormProjectionState.documentType,
           ],
           set: {
             sourceDocumentVersion: sql`case when result_json is null then excluded.source_document_version else source_document_version end`,

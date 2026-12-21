@@ -45,6 +45,16 @@ const patientMapping = defineMapping<FakePatient>({
   ],
 });
 
+it("rejects nested non-finite numbers in caller-supplied result JSON", () => {
+  expect(() => planProjection(patientMapping, {
+    object: { id: "1" },
+    documentId: "1",
+    documentVersion: 1,
+    origin: "yjs",
+    resultJson: { group: [{ total: NaN }] },
+  })).toThrow(/total.*finite number/);
+});
+
 it.each([NaN, Infinity, -Infinity])("rejects non-finite state results (%s)", (value) => {
   const mapping = defineMapping({
     name: "fake.reporting",

@@ -166,6 +166,7 @@ export async function retryFailedProjections(
   for (const failure of failures) {
     const mapping = yorm.mappings.find(
       (candidate) =>
+        candidate.documentType === failure.documentType &&
         candidate.name === failure.mappingName && candidate.version === failure.mappingVersion,
     );
     if (!mapping) {

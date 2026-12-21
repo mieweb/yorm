@@ -262,6 +262,14 @@ export function planProjection<T>(
       resultJson = planState(projection, ctx);
     }
   }
+  if (resultJson) {
+    JSON.stringify(resultJson, (key, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new Error(`resultJson field "${key}" requires a finite number`);
+      }
+      return value;
+    });
+  }
   return {
     mapping: mappingId(mapping),
     documentId: input.documentId,

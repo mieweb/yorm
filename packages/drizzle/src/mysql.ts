@@ -37,6 +37,7 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     INDEX yorm_update_document (document_id, document_version)
   ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS yorm_projection_state (
+    document_type VARBINARY(764) NOT NULL,
     document_id VARBINARY(764) NOT NULL,
     mapping_name VARBINARY(764) NOT NULL,
     mapping_version INT NOT NULL,
@@ -46,7 +47,7 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     result_json JSON,
     projected_at DATETIME(3) NOT NULL,
     error TEXT,
-    PRIMARY KEY (document_id, mapping_name, mapping_version),
+    PRIMARY KEY (document_id, mapping_name, mapping_version, document_type),
     INDEX yorm_projection_state_mapping (mapping_name, mapping_version, document_id)
   ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS yorm_projection (
@@ -123,6 +124,7 @@ export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
   );
   const names = new Set(columns.map((row) => String(row.COLUMN_NAME)));
   for (const [column, ddl] of [
+    ["document_type", "ALTER TABLE yorm_projection_state ADD COLUMN document_type VARBINARY(764) NULL"],
     ["source_hash", "ALTER TABLE yorm_projection_state ADD COLUMN source_hash VARCHAR(64) NULL"],
     ["result_json", "ALTER TABLE yorm_projection_state ADD COLUMN result_json JSON NULL"],
   ] as const) {
@@ -134,9 +136,20 @@ export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
   const primary = keys
     .sort((left, right) => Number(left.Seq_in_index) - Number(right.Seq_in_index))
     .map((row) => String(row.Column_name));
-  if (primary.join(",") !== "document_id,mapping_name,mapping_version") {
+  if (primary.join(",") !== "document_id,mapping_name,mapping_version,document_type") {
+    const [unresolved] = await pool.query<mysql.RowDataPacket[]>(`
+      SELECT 1 FROM yorm_projection_state AS s
+      WHERE s.document_type IS NULL AND
+        (SELECT COUNT(*) FROM yorm_document AS d WHERE d.document_id = s.document_id) <> 1
+      LIMIT 1
+    `);
+    if (unresolved.length) throw new Error("Assign document types to ambiguous or orphaned projection checkpoints before migrating");
+    await pool.query(`
+      UPDATE yorm_projection_state AS s JOIN yorm_document AS d ON d.document_id = s.document_id
+      SET s.document_type = d.document_type WHERE s.document_type IS NULL
+    `);
     await pool.query(
-      "ALTER TABLE yorm_projection_state DROP PRIMARY KEY, ADD PRIMARY KEY (document_id, mapping_name, mapping_version)",
+      "ALTER TABLE yorm_projection_state MODIFY document_type VARBINARY(764) NOT NULL, DROP PRIMARY KEY, ADD PRIMARY KEY (document_id, mapping_name, mapping_version, document_type)",
     );
   }
   const [mappingIndex] = await pool.query<mysql.RowDataPacket[]>(

@@ -42,6 +42,7 @@ export const yormUpdate = sqliteTable("yorm_update", {
 export const yormProjectionState = sqliteTable(
   "yorm_projection_state",
   {
+    documentType: text("document_type").notNull(),
     documentId: text("document_id").notNull(),
     mappingName: text("mapping_name").notNull(),
     mappingVersion: integer("mapping_version").notNull(),
@@ -53,7 +54,7 @@ export const yormProjectionState = sqliteTable(
     error: text("error"),
   },
   (table) => ({
-    pk: primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion] }),
+    pk: primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion, table.documentType] }),
   }),
 );
 

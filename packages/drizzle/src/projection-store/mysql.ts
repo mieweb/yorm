@@ -113,7 +113,38 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
   return {
     async applyPlan(plan: ProjectionPlan): Promise<void> {
       const statements: ProjectionStatement[] = [];
-      await db.transaction(async (tx) => {
+      const applied = await db.transaction(async (tx) => {
+        const checkpoint = plan.checkpoint;
+        const values = {
+          sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+          sourceHash: checkpoint.sourceHash ?? null,
+          status: "ok" as const,
+          resultJson: checkpoint.resultJson ?? null,
+          projectedAt: new Date(),
+          error: null,
+        };
+        const key = and(
+          eq(yormProjectionStateMysql.documentType, checkpoint.documentType),
+          eq(yormProjectionStateMysql.documentId, checkpoint.documentId),
+          eq(yormProjectionStateMysql.mappingName, checkpoint.mappingName),
+          eq(yormProjectionStateMysql.mappingVersion, checkpoint.mappingVersion),
+        );
+        // Claim the row even on the first write, so concurrent plans serialize.
+        const claim = tx
+          .insert(yormProjectionStateMysql)
+          .values({
+            documentId: checkpoint.documentId,
+            documentType: checkpoint.documentType,
+            mappingName: checkpoint.mappingName,
+            mappingVersion: checkpoint.mappingVersion,
+            ...values,
+          })
+          .onDuplicateKeyUpdate({ set: { documentId: sql`document_id` } });
+        if (onCommit) statements.push(claim.toSQL());
+        await claim;
+        const [existing] = await tx.select({ version: yormProjectionStateMysql.sourceDocumentVersion })
+          .from(yormProjectionStateMysql).where(key).for("update");
+        if (existing!.version > checkpoint.sourceDocumentVersion) return false;
         for (const op of plan.operations) {
           const table = resolveTable(op.table);
           const statement =
@@ -121,33 +152,12 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
           if (onCommit) statements.push(dialect.sqlToQuery(statement));
           await tx.execute(statement);
         }
-        const checkpoint = plan.checkpoint;
-        const advance = tx
-          .insert(yormProjectionStateMysql)
-          .values({
-            documentId: checkpoint.documentId,
-            mappingName: checkpoint.mappingName,
-            mappingVersion: checkpoint.mappingVersion,
-            sourceDocumentVersion: checkpoint.sourceDocumentVersion,
-            sourceHash: checkpoint.sourceHash ?? null,
-            status: "ok",
-            resultJson: checkpoint.resultJson ?? null,
-            projectedAt: new Date(),
-            error: null,
-          })
-          .onDuplicateKeyUpdate({
-            set: {
-              sourceDocumentVersion: checkpoint.sourceDocumentVersion,
-              sourceHash: checkpoint.sourceHash ?? null,
-              status: "ok",
-              resultJson: checkpoint.resultJson ?? null,
-              projectedAt: new Date(),
-              error: null,
-            },
-          });
+        const advance = tx.update(yormProjectionStateMysql).set(values).where(key);
         if (onCommit) statements.push(advance.toSQL());
         await advance;
+        return true;
       });
+      if (!applied) return;
       // After the transaction, so a rollback reports no statements.
       onCommit?.({
         mapping: plan.mapping,
@@ -160,6 +170,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
     },
 
     async getState(
+      documentType: string,
       documentId: string,
       mappingName: string,
       mappingVersion?: number,
@@ -169,6 +180,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
         .from(yormProjectionStateMysql)
         .where(
           and(
+            eq(yormProjectionStateMysql.documentType, documentType),
             eq(yormProjectionStateMysql.documentId, documentId),
             eq(yormProjectionStateMysql.mappingName, mappingName),
             mappingVersion === undefined
@@ -195,6 +207,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
         .insert(yormProjectionStateMysql)
         .values({
           documentId: checkpoint.documentId,
+          documentType: checkpoint.documentType,
           mappingName: checkpoint.mappingName,
           mappingVersion: checkpoint.mappingVersion,
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,

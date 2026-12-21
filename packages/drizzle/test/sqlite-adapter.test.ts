@@ -75,6 +75,7 @@ describe("createSqliteAdapter", () => {
       INSERT INTO yorm_projection_state
         (document_id,mapping_name,mapping_version,source_document_version,status,projected_at)
       VALUES ('doc-1','example.mapping',2,7,'ok',1234);
+      INSERT INTO yorm_document VALUES ('doc-1', 'Contact', X'', 7, 0, 0);
       CREATE VIEW reports AS SELECT * FROM yorm_projection_state;
     `);
     expect(() => adapter.migrate()).toThrow(/reports/);
@@ -95,9 +96,18 @@ describe("createSqliteAdapter", () => {
     sqlite.exec("CREATE TRIGGER audit_state AFTER INSERT ON yorm_projection_state BEGIN SELECT 1; END");
     expect(() => adapter.migrate()).toThrow(/audit_state/);
     sqlite.exec("DROP TRIGGER audit_state");
+    sqlite.exec("ALTER TABLE yorm_projection_state ADD COLUMN audit_note TEXT");
+    sqlite.exec("UPDATE yorm_projection_state SET audit_note = 'preserve me'");
+    expect(() => adapter.migrate()).toThrow(/custom columns or constraints/);
+    expect(sqlite.prepare("SELECT audit_note FROM yorm_projection_state").pluck().get()).toBe("preserve me");
+    sqlite.exec("ALTER TABLE yorm_projection_state DROP COLUMN audit_note");
+    sqlite.exec("INSERT INTO yorm_document VALUES ('doc-1', 'Other', X'', 7, 0, 0)");
+    expect(() => adapter.migrate()).toThrow(/ambiguous/);
+    sqlite.exec("DELETE FROM yorm_document WHERE document_type = 'Other'");
     adapter.migrate();
     expect(sqlite.prepare("SELECT * FROM yorm_projection_state").get()).toMatchObject({
       document_id: "doc-1",
+      document_type: "Contact",
       mapping_name: "example.mapping",
       mapping_version: 2,
       source_document_version: 7,
@@ -107,7 +117,7 @@ describe("createSqliteAdapter", () => {
     });
     const key = sqlite.pragma("table_info(yorm_projection_state)") as Array<{ name: string; pk: number }>;
     expect(key.filter(column => column.pk).sort((a, b) => a.pk - b.pk).map(column => column.name))
-      .toEqual(["document_id", "mapping_name", "mapping_version"]);
+      .toEqual(["document_id", "mapping_name", "mapping_version", "document_type"]);
     adapter.close();
   });
 });
@@ -151,7 +161,7 @@ describe("drizzleProjectionStore.listFailures", () => {
       { ...checkpoint, sourceDocumentVersion: 5, resultJson: { total: 99 } },
       "not committed",
     );
-    expect(await adapter.projections.getState("c1", "contacts.Contact", 1)).toMatchObject({
+    expect(await adapter.projections.getState("Contact", "c1", "contacts.Contact", 1)).toMatchObject({
       status: "error",
       resultJson: { total: 42 },
       sourceDocumentVersion: 4,

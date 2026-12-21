@@ -49,6 +49,7 @@ export interface DocumentStore {
 
 /** Per-document, per-mapping-version projection status and optional JSON result. */
 export interface ProjectionStateRecord {
+  documentType: string;
   documentId: string;
   mappingName: string;
   mappingVersion: number;
@@ -71,10 +72,13 @@ export interface ProjectionStore {
    * MUST be transactional: either all upserts, reconciliation deletes, and
    * the checkpoint advance commit together, or none do. A partially applied
    * plan must never be observable.
+   * A plan older than the current checkpoint for its document and mapping
+   * revision must not modify the projection.
    */
   applyPlan(plan: ProjectionPlan): Promise<void>;
   /** Reads a mapping generation; omitted version selects the newest generation. */
   getState(
+    documentType: string,
     documentId: string,
     mappingName: string,
     mappingVersion?: number,

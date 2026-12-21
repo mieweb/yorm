@@ -45,7 +45,7 @@ export function fakeDocumentStore(): FakeDocumentStore {
 export interface FakeProjectionStore extends ProjectionStore {
   plans: ProjectionPlan[];
   failures: Array<{ checkpoint: ProjectionCheckpoint; error: string }>;
-  /** Latest state per `${documentId}/${mappingName}` (ok on applyPlan, error on recordFailure). */
+  /** Latest state per document and mapping revision. */
   states: Map<string, ProjectionStateRecord>;
   failNextWith(error: Error): void;
   listFailures(): Promise<ProjectionStateRecord[]>;
@@ -56,14 +56,13 @@ export function fakeProjectionStore(): FakeProjectionStore {
   const failures: Array<{ checkpoint: ProjectionCheckpoint; error: string }> = [];
   const states = new Map<string, ProjectionStateRecord>();
   let failWith: Error | null = null;
-  const stateKey = (documentId: string, mappingName: string): string =>
-    `${documentId}/${mappingName}`;
   const record = (
     checkpoint: ProjectionCheckpoint,
     status: "ok" | "error",
     error?: string,
   ): void => {
-    states.set(stateKey(checkpoint.documentId, checkpoint.mappingName), {
+    states.set(JSON.stringify([checkpoint.documentType, checkpoint.documentId, checkpoint.mappingName, checkpoint.mappingVersion]), {
+      documentType: checkpoint.documentType,
       documentId: checkpoint.documentId,
       mappingName: checkpoint.mappingName,
       mappingVersion: checkpoint.mappingVersion,
@@ -89,8 +88,11 @@ export function fakeProjectionStore(): FakeProjectionStore {
       plans.push(plan);
       record(plan.checkpoint, "ok");
     },
-    async getState(documentId, mappingName) {
-      return states.get(stateKey(documentId, mappingName)) ?? null;
+    async getState(documentType, documentId, mappingName, mappingVersion) {
+      return [...states.values()]
+        .filter((state) => state.documentType === documentType && state.documentId === documentId &&
+          state.mappingName === mappingName && (mappingVersion === undefined || state.mappingVersion === mappingVersion))
+        .sort((a, b) => b.mappingVersion - a.mappingVersion)[0] ?? null;
     },
     async recordFailure(checkpoint, error) {
       failures.push({ checkpoint, error });
