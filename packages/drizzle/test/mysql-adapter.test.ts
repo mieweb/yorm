@@ -201,14 +201,26 @@ describe("YORM_MYSQL_DDL", () => {
       YORM_MYSQL_DDL.find((sql) =>
         sql.includes("CREATE TABLE IF NOT EXISTS yorm_projection_state"),
       ),
-    ).toContain("mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin");
+    ).toContain("document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin");
+    expect(
+      YORM_MYSQL_DDL.find((sql) =>
+        sql.includes("CREATE TABLE IF NOT EXISTS yorm_document"),
+      ),
+    ).toContain("document_type VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin");
   });
 
   it("uses MariaDB-compatible index inspection and sorts the primary key in JavaScript", async () => {
     const query = vi.fn(async (sql: string) => {
       if (sql.startsWith("SELECT COLUMN_NAME"))
+        if (sql.includes("TABLE_NAME=?"))
+          return [[
+            { COLUMN_NAME: "document_id", COLLATION_NAME: "utf8mb4_bin" },
+            { COLUMN_NAME: "document_type", COLLATION_NAME: "utf8mb4_bin" },
+          ], []];
+        else
         return [
           [
+            { COLUMN_NAME: "document_id", COLLATION_NAME: "utf8mb4_bin" },
             {
               COLUMN_NAME: "mapping_name",
               COLLATION_NAME: "ascii_bin",
@@ -236,5 +248,32 @@ describe("YORM_MYSQL_DDL", () => {
       ),
     ).toBe(true);
     expect(query.mock.calls.some(([sql]) => sql.includes("DROP PRIMARY KEY"))).toBe(false);
+  });
+
+  it("upgrades document identity columns to exact Unicode collation", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.startsWith("SELECT COLUMN_NAME"))
+        return [[
+          { COLUMN_NAME: "document_id", COLLATION_NAME: "utf8mb4_general_ci" },
+          { COLUMN_NAME: "document_type", COLLATION_NAME: "utf8mb4_general_ci" },
+          { COLUMN_NAME: "mapping_name", COLLATION_NAME: "ascii_bin" },
+          { COLUMN_NAME: "source_hash" },
+          { COLUMN_NAME: "result_json" },
+        ], []];
+      if (sql.startsWith("SHOW INDEX"))
+        return [[
+          { Column_name: "document_id", Seq_in_index: 1 },
+          { Column_name: "mapping_name", Seq_in_index: 2 },
+          { Column_name: "mapping_version", Seq_in_index: 3 },
+        ], []];
+      return [[], []];
+    });
+    await upgradeProjectionState({ query } as never);
+    expect(query).toHaveBeenCalledWith(
+      "ALTER TABLE yorm_document MODIFY document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
+    );
+    expect(query).toHaveBeenCalledWith(
+      "ALTER TABLE yorm_projection_state MODIFY document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
+    );
   });
 });
