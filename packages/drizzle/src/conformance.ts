@@ -354,6 +354,20 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
         });
       });
 
+      it("preserves report provenance while rejecting writes older than the last attempt", async () => {
+        await withHarness(async ({ projections }) => {
+          const good = samplePlan(contact, "doc-1", 4);
+          await projections.applyPlan({ ...good, operations: [], checkpoint: { ...good.checkpoint, resultJson: { count: 4 } } });
+          await projections.recordFailure(samplePlan(contact, "doc-1", 6).checkpoint, "version six failed");
+          const stale = samplePlan(contact, "doc-1", 5);
+          await projections.recordFailure(stale.checkpoint, "late failure");
+          await projections.applyPlan(stale);
+          const state = await projections.getState("SampleContact", "doc-1", "conformance.sample");
+          expect([state?.sourceDocumentVersion, state?.status, state?.error, state?.resultJson])
+            .toEqual([4, "error", "version six failed", { count: 4 }]);
+        });
+      });
+
       it("recordFailure records the error without touching projection tables", async () => {
         await withHarness(async ({ projections, queryRows }) => {
           await projections.applyPlan(samplePlan(contact, "doc-1", 1));

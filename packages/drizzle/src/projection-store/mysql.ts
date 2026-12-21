@@ -117,6 +117,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
         const checkpoint = plan.checkpoint;
         const values = {
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+          attemptedDocumentVersion: checkpoint.sourceDocumentVersion,
           sourceHash: checkpoint.sourceHash ?? null,
           status: "ok" as const,
           resultJson: checkpoint.resultJson ?? null,
@@ -142,7 +143,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
           .onDuplicateKeyUpdate({ set: { documentId: sql`document_id` } });
         if (onCommit) statements.push(claim.toSQL());
         await claim;
-        const [existing] = await tx.select({ version: yormProjectionStateMysql.sourceDocumentVersion })
+        const [existing] = await tx.select({ version: sql<number>`coalesce(attempted_document_version, source_document_version)` })
           .from(yormProjectionStateMysql).where(key).for("update");
         if (existing!.version > checkpoint.sourceDocumentVersion) return false;
         for (const op of plan.operations) {
@@ -203,7 +204,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
     },
 
     async recordFailure(checkpoint: ProjectionCheckpoint, error: string): Promise<void> {
-      const currentAttempt = sql`values(source_document_version) >= source_document_version`;
+      const currentAttempt = sql`values(attempted_document_version) >= coalesce(attempted_document_version, source_document_version)`;
       await db
         .insert(yormProjectionStateMysql)
         .values({
@@ -212,6 +213,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
           mappingName: checkpoint.mappingName,
           mappingVersion: checkpoint.mappingVersion,
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+          attemptedDocumentVersion: checkpoint.sourceDocumentVersion,
           sourceHash: checkpoint.sourceHash ?? null,
           status: "error",
           resultJson: null,
@@ -224,8 +226,9 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
             status: sql`if(${currentAttempt}, values(status), status)`,
             projectedAt: sql`if(${currentAttempt}, values(projected_at), projected_at)`,
             error: sql`if(${currentAttempt}, values(error), error)`,
-            // MySQL evaluates assignments in order; change the version last.
             sourceDocumentVersion: sql`if(${currentAttempt} and result_json is null, values(source_document_version), source_document_version)`,
+            // MySQL evaluates assignments in order.
+            attemptedDocumentVersion: sql`if(${currentAttempt}, values(attempted_document_version), attempted_document_version)`,
           },
         });
     },

@@ -42,6 +42,7 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     mapping_name VARBINARY(764) NOT NULL,
     mapping_version INT NOT NULL,
     source_document_version INT NOT NULL,
+    attempted_document_version INT,
     source_hash VARCHAR(64),
     status VARCHAR(8) NOT NULL,
     result_json JSON,
@@ -126,6 +127,7 @@ export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
   );
   const names = new Set(columns.map((row) => String(row.COLUMN_NAME)));
   for (const [column, ddl] of [
+    ["attempted_document_version", "ALTER TABLE yorm_projection_state ADD COLUMN attempted_document_version INT NULL"],
     ["document_type", "ALTER TABLE yorm_projection_state ADD COLUMN document_type VARBINARY(764) NULL"],
     ["source_hash", "ALTER TABLE yorm_projection_state ADD COLUMN source_hash VARCHAR(64) NULL"],
     ["result_json", "ALTER TABLE yorm_projection_state ADD COLUMN result_json JSON NULL"],

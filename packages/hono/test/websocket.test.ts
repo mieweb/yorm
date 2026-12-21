@@ -214,6 +214,8 @@ describe("@yorm/hono WebSocket route", () => {
 
   it("rejects a throwing validator without persisting the upload", async () => {
     const client = connect("/yorm/ws/Patient/throwing?guard=throws");
+    await until(() => client.synced, "no-op handshake bypassed validator");
+    client.doc.getMap("resource").set("name", "Not approved");
     await until(() => client.closed !== null, "throwing validator refused");
     expect(client.closed?.code).toBe(1008);
     expect((await app.request("/yorm/docs/Patient/throwing")).status).toBe(404);

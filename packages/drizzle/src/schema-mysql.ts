@@ -79,6 +79,7 @@ export const yormProjectionStateMysql = mysqlTable(
     mappingName: identity("mapping_name").notNull(),
     mappingVersion: int("mapping_version").notNull(),
     sourceDocumentVersion: int("source_document_version").notNull(),
+    attemptedDocumentVersion: int("attempted_document_version"),
     sourceHash: varchar("source_hash", { length: 64 }),
     status: varchar("status", { length: 8 }).$type<"ok" | "error">().notNull(),
     resultJson: json("result_json").$type<Record<string, unknown> | null>(),

@@ -413,8 +413,11 @@ export function createWebSocketEndpoint(
                         else if (root instanceof Y.XmlFragment) scratch.getXmlFragment(name);
                       }
                       Y.applyUpdate(scratch, Y.encodeStateAsUpdate(room.session.doc));
+                      const before = Y.encodeStateAsUpdate(scratch);
+                      const valid = validateScratchUpdate(scratch, payload);
+                      if (valid && sameBytes(before, Y.encodeStateAsUpdate(scratch))) return;
                       if (
-                        !validateScratchUpdate(scratch, payload) ||
+                        !valid ||
                         !isAcceptedValidation(options.onValidateSyncUpdate(
                           request,
                           { type, id },

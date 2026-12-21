@@ -116,7 +116,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
       const statements: ProjectionStatement[] = [];
       const applied = db.transaction((tx) => {
         const checkpoint = plan.checkpoint;
-        const existing = tx.select({ version: yormProjectionState.sourceDocumentVersion })
+        const existing = tx.select({ version: sql<number>`coalesce(attempted_document_version, source_document_version)` })
           .from(yormProjectionState)
           .where(and(
             eq(yormProjectionState.documentType, checkpoint.documentType),
@@ -139,6 +139,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
             mappingName: checkpoint.mappingName,
             mappingVersion: checkpoint.mappingVersion,
             sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+            attemptedDocumentVersion: checkpoint.sourceDocumentVersion,
             sourceHash: checkpoint.sourceHash ?? null,
             status: "ok",
             resultJson: checkpoint.resultJson ?? null,
@@ -154,6 +155,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
             ],
             set: {
               sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+              attemptedDocumentVersion: checkpoint.sourceDocumentVersion,
               sourceHash: checkpoint.sourceHash ?? null,
               status: "ok",
               resultJson: checkpoint.resultJson ?? null,
@@ -220,6 +222,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
           mappingName: checkpoint.mappingName,
           mappingVersion: checkpoint.mappingVersion,
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,
+          attemptedDocumentVersion: checkpoint.sourceDocumentVersion,
           sourceHash: checkpoint.sourceHash ?? null,
           status: "error",
           resultJson: null,
@@ -235,12 +238,13 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
           ],
           set: {
             sourceDocumentVersion: sql`case when result_json is null then excluded.source_document_version else source_document_version end`,
+            attemptedDocumentVersion: checkpoint.sourceDocumentVersion,
             sourceHash: sql`case when result_json is null then excluded.source_hash else source_hash end`,
             status: "error",
             projectedAt: new Date(),
             error,
           },
-          setWhere: sql`excluded.source_document_version >= source_document_version`,
+          setWhere: sql`excluded.attempted_document_version >= coalesce(attempted_document_version, source_document_version)`,
         });
     },
   };

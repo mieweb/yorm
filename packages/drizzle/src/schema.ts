@@ -47,6 +47,7 @@ export const yormProjectionState = sqliteTable(
     mappingName: text("mapping_name").notNull(),
     mappingVersion: integer("mapping_version").notNull(),
     sourceDocumentVersion: integer("source_document_version").notNull(),
+    attemptedDocumentVersion: integer("attempted_document_version"),
     sourceHash: text("source_hash"),
     status: text("status", { enum: ["ok", "error"] }).notNull(),
     resultJson: text("result_json", { mode: "json" }).$type<Record<string, unknown> | null>(),

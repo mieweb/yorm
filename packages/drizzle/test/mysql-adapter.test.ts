@@ -286,6 +286,7 @@ describe("YORM_MYSQL_DDL", () => {
             },
             { COLUMN_NAME: "source_hash" },
             { COLUMN_NAME: "result_json" },
+            { COLUMN_NAME: "attempted_document_version" },
             { COLUMN_NAME: "document_type" },
           ],
           [],

@@ -41,6 +41,7 @@ export const YORM_SQLITE_DDL: readonly string[] = [
     mapping_name TEXT NOT NULL,
     mapping_version INTEGER NOT NULL,
     source_document_version INTEGER NOT NULL,
+    attempted_document_version INTEGER,
     source_hash TEXT,
     status TEXT NOT NULL,
     result_json TEXT,
@@ -77,7 +78,12 @@ export interface SqliteAdapter {
 }
 
 function upgradeSqliteProjectionState(sqlite: Database.Database): void {
-  sqlite.transaction(() => rebuildProjectionStateIfNeeded(sqlite)).immediate();
+  sqlite.transaction(() => {
+    rebuildProjectionStateIfNeeded(sqlite);
+    if (!sqlite.prepare("SELECT 1 FROM pragma_table_info('yorm_projection_state') WHERE name = 'attempted_document_version'").get()) {
+      sqlite.exec("ALTER TABLE yorm_projection_state ADD COLUMN attempted_document_version INTEGER");
+    }
+  }).immediate();
 }
 
 function rebuildProjectionStateIfNeeded(sqlite: Database.Database): void {
