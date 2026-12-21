@@ -203,6 +203,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
     },
 
     async recordFailure(checkpoint: ProjectionCheckpoint, error: string): Promise<void> {
+      const currentAttempt = sql`values(source_document_version) >= source_document_version`;
       await db
         .insert(yormProjectionStateMysql)
         .values({
@@ -219,11 +220,12 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
         })
         .onDuplicateKeyUpdate({
           set: {
-            sourceDocumentVersion: sql`case when result_json is null then values(source_document_version) else source_document_version end`,
-            sourceHash: sql`case when result_json is null then values(source_hash) else source_hash end`,
-            status: "error",
-            projectedAt: new Date(),
-            error,
+            sourceHash: sql`if(${currentAttempt} and result_json is null, values(source_hash), source_hash)`,
+            status: sql`if(${currentAttempt}, values(status), status)`,
+            projectedAt: sql`if(${currentAttempt}, values(projected_at), projected_at)`,
+            error: sql`if(${currentAttempt}, values(error), error)`,
+            // MySQL evaluates assignments in order; change the version last.
+            sourceDocumentVersion: sql`if(${currentAttempt} and result_json is null, values(source_document_version), source_document_version)`,
           },
         });
     },

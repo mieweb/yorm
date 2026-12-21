@@ -333,10 +333,12 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
       it("does not apply older plans over current rows", async () => {
         await withHarness(async ({ projections, queryRows }) => {
           await projections.applyPlan(samplePlan({ ...contact, name: "Latest" }, "doc-1", 2));
-          await projections.applyPlan(samplePlan(contact, "doc-1", 1));
+          const stale = samplePlan(contact, "doc-1", 1);
+          await projections.recordFailure(stale.checkpoint, "late failure");
+          await projections.applyPlan(stale);
           expect(rowsFor(await queryRows("sample_root"), "doc-1")[0]?.full_name).toBe("Latest");
-          expect((await projections.getState("SampleContact", "doc-1", "conformance.sample"))?.sourceDocumentVersion)
-            .toBe(2);
+          const current = await projections.getState("SampleContact", "doc-1", "conformance.sample");
+          expect([current?.sourceDocumentVersion, current?.status, current?.error]).toEqual([2, "ok", null]);
         });
       });
 

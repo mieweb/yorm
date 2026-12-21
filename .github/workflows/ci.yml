@@ -7,17 +7,28 @@ on:
 
 jobs:
   mysql:
+    name: ${{ matrix.database }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: MySQL 8.4
+            image: mysql:8.4
+            health: mysqladmin ping -h localhost
+          - database: MariaDB 11.4
+            image: mariadb:11.4
+            health: healthcheck.sh --connect --innodb_initialized
     runs-on: ubuntu-latest
     services:
       mysql:
-        image: mysql:8.4
+        image: ${{ matrix.image }}
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
           MYSQL_ROOT_HOST: "%"
         ports:
           - 3306/tcp
         options: >-
-          --health-cmd="mysqladmin ping -h localhost"
+          --health-cmd="${{ matrix.health }}"
           --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
       - uses: actions/checkout@v4

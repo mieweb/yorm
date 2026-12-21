@@ -94,7 +94,7 @@ export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
   for (const [table, columns] of [
     ["yorm_document", ["document_id", "document_type"]],
     ["yorm_update", ["document_id", "document_type"]],
-    ["yorm_projection_state", ["document_id", "mapping_name"]],
+    ["yorm_projection_state", ["document_id", "mapping_name", "document_type"]],
   ] as const) {
     const [tables] = await pool.query<mysql.RowDataPacket[]>(
       "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
@@ -104,13 +104,15 @@ export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
       await pool.query(`ALTER TABLE ${table} ENGINE=InnoDB`);
     }
     const [metadata] = await pool.query<mysql.RowDataPacket[]>(
-      "SELECT COLUMN_NAME, COLUMN_TYPE, CHARACTER_SET_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
+      "SELECT COLUMN_NAME, COLUMN_TYPE, CHARACTER_SET_NAME, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
       [table],
     );
     for (const column of columns) {
       const info = metadata.find((row) => row.COLUMN_NAME === column);
-      if (info?.COLUMN_TYPE === "varbinary(764)") continue;
-      const nullable = table === "yorm_update" && column === "document_type" ? "NULL" : "NOT NULL";
+      if (info?.COLUMN_TYPE === "varbinary(764)" || (!info && column === "document_type" && table === "yorm_projection_state")) continue;
+      const nullable = column === "document_type" && (table === "yorm_update" || info?.IS_NULLABLE === "YES")
+        ? "NULL"
+        : "NOT NULL";
       const modify = `ALTER TABLE ${table} MODIFY ${column}`;
       // VARBINARY preserves bytes, so transcode legacy non-UTF columns first.
       if (info?.CHARACTER_SET_NAME && !["utf8mb4", "ascii", "utf8mb3", "utf8"].includes(info.CHARACTER_SET_NAME)) {

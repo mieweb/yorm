@@ -240,6 +240,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
             projectedAt: new Date(),
             error,
           },
+          setWhere: sql`excluded.source_document_version >= source_document_version`,
         });
     },
   };

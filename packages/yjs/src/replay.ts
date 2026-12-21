@@ -54,6 +54,7 @@ async function replayDocument(
   mappings: AnyMapping[],
   result: ReplayResult,
   onError: "record-and-continue" | "throw",
+  verifyRecovery = false,
 ): Promise<void> {
   result.attempted += 1;
   const { documents, projections } = yorm.stores;
@@ -102,6 +103,14 @@ async function replayDocument(
       } catch (error) {
         await projections.recordFailure(checkpoint, errorMessage(error));
         throw error;
+      }
+      if (verifyRecovery) {
+        const state = await projections.getState(documentType, documentId, mapping.name, mapping.version);
+        if (state?.status !== "ok") {
+          throw new Error(
+            `retry did not clear checkpoint "${mapping.name}@${mapping.version}" from snapshot version ${stored.documentVersion}`,
+          );
+        }
       }
     }
     result.succeeded += 1;
@@ -185,6 +194,7 @@ export async function retryFailedProjections(
       [mapping],
       result,
       onError,
+      true,
     );
   }
   return result;

@@ -173,6 +173,20 @@ describe("replayProjections", () => {
 });
 
 describe("retryFailedProjections", () => {
+  it("reports failure when an older snapshot cannot clear quarantine", async () => {
+    const { yorm, projections } = await seededYorm();
+    await projections.recordFailure({
+      documentId: "c1", documentType: "Contact", mappingName: contactMapping.name,
+      mappingVersion: contactMapping.version, sourceDocumentVersion: 2,
+    }, "newer snapshot did not persist");
+    // The relational adapters skip older plans without applying them.
+    projections.applyPlan = async () => {};
+    const result = await retryFailedProjections(yorm);
+    expect(result.succeeded).toBe(0);
+    expect(result.failed[0]?.error).toMatch(/did not clear checkpoint.*snapshot version 1/);
+    expect(await projections.listFailures()).toHaveLength(1);
+  });
+
   it("re-runs only documents whose projection state is 'error'", async () => {
     const { yorm, projections } = await seededYorm();
     // Quarantine c1: a failed replay records status "error" for it.
