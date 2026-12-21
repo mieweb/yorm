@@ -195,7 +195,7 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,
           sourceHash: checkpoint.sourceHash ?? null,
           status: "error",
-          resultJson: checkpoint.resultJson ?? null,
+          resultJson: null,
           projectedAt: new Date(),
           error,
         })
@@ -204,7 +204,6 @@ export function drizzleMysqlProjectionStore<TSchema extends Record<string, unkno
             sourceDocumentVersion: checkpoint.sourceDocumentVersion,
             sourceHash: checkpoint.sourceHash ?? null,
             status: "error",
-            resultJson: checkpoint.resultJson ?? null,
             projectedAt: new Date(),
             error,
           },

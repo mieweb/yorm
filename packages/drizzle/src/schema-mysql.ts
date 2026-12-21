@@ -2,8 +2,8 @@
  * YORM system tables, mysql-core edition — the MySQL twin of `schema.ts`.
  *
  * Column names and semantics are identical to the SQLite schema; only the
- * types change. `varchar(191)` for key columns keeps composite primary keys
- * inside InnoDB's 3072-byte index limit under `utf8mb4`, and `datetime(3)`
+ * types change. Binary keys fit 191 four-byte Unicode characters without
+ * ignoring case or trailing spaces on MySQL or MariaDB, and `datetime(3)`
  * gives the millisecond precision the store contract round-trips (Drizzle
  * reads MySQL `DATETIME` as UTC, so timestamps survive exactly).
  */
@@ -25,15 +25,19 @@ const longblob = customType<{ data: Buffer; driverData: Buffer }>({
   dataType: () => "longblob",
 });
 
-/** Widest value that can take part in a composite key under utf8mb4. */
 const KEY = 191;
+const identity = customType<{ data: string; driverData: Buffer }>({
+  dataType: () => `varbinary(${KEY * 4})`,
+  toDriver: (value) => Buffer.from(value, "utf8"),
+  fromDriver: (value) => value.toString("utf8"),
+});
 
 /** Canonical document snapshots. One row per (type, id). */
 export const yormDocumentMysql = mysqlTable(
   "yorm_document",
   {
-    documentId: varchar("document_id", { length: KEY }).notNull(),
-    documentType: varchar("document_type", { length: KEY }).notNull(),
+    documentId: identity("document_id").notNull(),
+    documentType: identity("document_type").notNull(),
     /** Encoded Yjs document state (opaque bytes). */
     encodedState: longblob("encoded_state").notNull(),
     documentVersion: int("document_version").notNull(),
@@ -46,8 +50,8 @@ export const yormDocumentMysql = mysqlTable(
 /** Append-only update log, ordered by `document_version` per document. */
 export const yormUpdateMysql = mysqlTable("yorm_update", {
   updateId: bigint("update_id", { mode: "number" }).autoincrement().primaryKey(),
-  documentId: varchar("document_id", { length: KEY }).notNull(),
-  documentType: varchar("document_type", { length: KEY }),
+  documentId: identity("document_id").notNull(),
+  documentType: identity("document_type"),
   documentVersion: int("document_version").notNull(),
   encodedUpdate: longblob("encoded_update").notNull(),
   actor: varchar("actor", { length: KEY }),
@@ -59,8 +63,8 @@ export const yormUpdateMysql = mysqlTable("yorm_update", {
 export const yormProjectionStateMysql = mysqlTable(
   "yorm_projection_state",
   {
-    documentId: varchar("document_id", { length: KEY }).notNull(),
-    mappingName: varchar("mapping_name", { length: KEY }).notNull(),
+    documentId: identity("document_id").notNull(),
+    mappingName: identity("mapping_name").notNull(),
     mappingVersion: int("mapping_version").notNull(),
     sourceDocumentVersion: int("source_document_version").notNull(),
     sourceHash: varchar("source_hash", { length: 64 }),

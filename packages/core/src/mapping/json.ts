@@ -360,7 +360,7 @@ function prepareTarget(
           return Array.from({ length: items.length }, (_, i) => {
             const item = dataAt(items, String(i));
             const key = rowKey(documentId, item);
-            const signature = JSON.stringify(Object.values(key));
+            const signature = JSON.stringify(Object.values(key).map(String));
             if (seen.has(signature)) throw new Error(`${table}: duplicate projection row key`);
             seen.add(signature);
             return { key, values: values(item) };

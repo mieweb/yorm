@@ -75,7 +75,11 @@ describe("createSqliteAdapter", () => {
       INSERT INTO yorm_projection_state
         (document_id,mapping_name,mapping_version,source_document_version,status,projected_at)
       VALUES ('doc-1','example.mapping',2,7,'ok',1234);
+      CREATE VIEW reports AS SELECT * FROM yorm_projection_state;
     `);
+    expect(() => adapter.migrate()).toThrow(/reports/);
+    expect(sqlite.inTransaction).toBe(false);
+    sqlite.exec("DROP VIEW reports");
     adapter.migrate();
     expect(sqlite.prepare("SELECT * FROM yorm_projection_state").get()).toMatchObject({
       document_id: "doc-1",
@@ -125,9 +129,17 @@ describe("drizzleProjectionStore.listFailures", () => {
       documentVersion: 4,
       origin: "replay",
       operations: [],
-      checkpoint: { ...checkpoint, sourceDocumentVersion: 4 },
+      checkpoint: { ...checkpoint, sourceDocumentVersion: 4, resultJson: { total: 42 } },
     });
     expect(await adapter.projections.listFailures!()).toEqual([]);
+    await adapter.projections.recordFailure(
+      { ...checkpoint, sourceDocumentVersion: 5, resultJson: { total: 99 } },
+      "not committed",
+    );
+    expect(await adapter.projections.getState("c1", "contacts.Contact", 1)).toMatchObject({
+      status: "error",
+      resultJson: { total: 42 },
+    });
     adapter.close();
   });
 });

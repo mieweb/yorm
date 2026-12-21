@@ -211,6 +211,9 @@ describe("JSON projection definitions", () => {
     expect(() =>
       plan(caseDefinition, { responses: { absences: { answer: [absences[0], absences[0]] } } }),
     ).toThrow("duplicate projection row key");
+    expect(() =>
+      plan(caseDefinition, { responses: { absences: { answer: [{ id: 1 }, { id: "1" }] } } }),
+    ).toThrow("duplicate projection row key");
   });
 
   it("rejects unapproved targets, sources, key bindings, transforms and non-schema rules", () => {

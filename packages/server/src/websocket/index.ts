@@ -91,13 +91,30 @@ function encodeAwareness(awareness: awarenessProtocol.Awareness, clients: number
   return toFrame(encoder);
 }
 
+function sameBytes(left?: Uint8Array | null, right?: Uint8Array | null): boolean {
+  return left === right || (!!left && !!right && left.length === right.length &&
+    left.every((byte, index) => byte === right[index]));
+}
+
+/** Reject deferred writes, not unrelated dependencies inherited from the live doc. */
+function applyToScratch(scratch: Y.Doc, update: Uint8Array): boolean {
+  const structs = scratch.store.pendingStructs?.update;
+  const deletes = scratch.store.pendingDs;
+  Y.applyUpdate(scratch, update);
+  const remaining = scratch.store.pendingStructs?.update;
+  return (!remaining || sameBytes(structs, remaining)) &&
+    (!scratch.store.pendingDs || sameBytes(deletes, scratch.store.pendingDs));
+}
+
 /**
  * Proposer-mode canonical-write guard (PLAN.md M7, decision #11).
  *
  * Returns `true` when applying `update` would change the canonical subtree
  * (`doc.getMap(rootKey)`): the live doc's state is replayed onto a scratch
  * `Y.Doc`, the update is applied there, and the canonical subtree's JSON is
- * compared before/after. The live doc is never touched.
+ * compared before/after. Updates leaving new or changed pending structs or
+ * deletes are also refused. Unchanged inherited dependencies are allowed.
+ * The live doc is never touched.
  *
  * v1 tradeoff (documented): CRDT-level per-subtree write refusal is complex,
  * so proposer connections pay an encode + double-apply on a scratch doc per
@@ -117,10 +134,8 @@ export function guardCanonicalWrites(
   try {
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
     const before = JSON.stringify(scratch.getMap(rootKey).toJSON());
-    Y.applyUpdate(scratch, update);
     return (
-      scratch.store.pendingStructs !== null ||
-      scratch.store.pendingDs !== null ||
+      !applyToScratch(scratch, update) ||
       JSON.stringify(scratch.getMap(rootKey).toJSON()) !== before
     );
   } finally {
@@ -149,7 +164,7 @@ function updateChangesDocument(doc: Y.Doc, update: Uint8Array): boolean {
     const before = Y.encodeStateAsUpdate(scratch);
     Y.applyUpdate(scratch, update);
     const after = Y.encodeStateAsUpdate(scratch);
-    return before.length !== after.length || before.some((byte, index) => byte !== after[index]);
+    return !sameBytes(before, after);
   } finally {
     scratch.destroy();
   }
@@ -365,6 +380,8 @@ export function createWebSocketEndpoint(
                   if (payload !== null) {
                     const scratch = new Y.Doc();
                     try {
+                      // Let the codec establish the canonical root type before the first upload.
+                      room.session.read();
                       for (const [name, root] of room.session.doc.share) {
                         if (root instanceof Y.Map) scratch.getMap(name);
                         else if (root instanceof Y.Array) scratch.getArray(name);
@@ -374,10 +391,8 @@ export function createWebSocketEndpoint(
                         else if (root instanceof Y.XmlFragment) scratch.getXmlFragment(name);
                       }
                       Y.applyUpdate(scratch, Y.encodeStateAsUpdate(room.session.doc));
-                      Y.applyUpdate(scratch, payload);
                       if (
-                        scratch.store.pendingStructs !== null ||
-                        scratch.store.pendingDs !== null ||
+                        !applyToScratch(scratch, payload) ||
                         !options.onValidateSyncUpdate(
                           request,
                           { type, id },
@@ -416,7 +431,8 @@ export function createWebSocketEndpoint(
                 );
                 break;
             }
-          } catch {
+          } catch (error) {
+            console.error("YORM WebSocket message handling failed", error);
             socket.close(1008, "invalid document message or validation failure");
           }
         },

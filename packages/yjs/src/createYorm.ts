@@ -7,7 +7,7 @@
  * document type, and each plan is applied to the {@link ProjectionStore}.
  */
 import { planProjection } from "@yorm/core";
-import type { DocumentStore, Mapping, Origin, ProjectionStore } from "@yorm/core";
+import type { DocumentStore, Mapping, Origin, ProjectionCheckpoint, ProjectionStore } from "@yorm/core";
 import type * as Y from "yjs";
 
 import type { DocumentCodec } from "./codecs/json.js";
@@ -118,17 +118,25 @@ export function createYorm(opts: YormOptions): Yorm {
           const mappingObject = isProposalTrackingMapping(mapping)
             ? (proposalIntents ??= readProposals(managed.doc))
             : object;
-          const plan = planProjection(mapping, {
-            object: mappingObject,
+          let checkpoint: ProjectionCheckpoint = {
             documentId: id,
-            documentVersion: latestVersion,
-            origin: provenance.lastOrigin,
-          });
+            documentType: type,
+            mappingName: mapping.name,
+            mappingVersion: mapping.version,
+            sourceDocumentVersion: latestVersion,
+          };
           try {
+            const plan = planProjection(mapping, {
+              object: mappingObject,
+              documentId: id,
+              documentVersion: latestVersion,
+              origin: provenance.lastOrigin,
+            });
+            checkpoint = plan.checkpoint;
             await opts.projections.applyPlan(plan);
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            await opts.projections.recordFailure(plan.checkpoint, message);
+            await opts.projections.recordFailure(checkpoint, message);
             throw error; // scheduler keeps the pending range and exposes lastError
           }
         }

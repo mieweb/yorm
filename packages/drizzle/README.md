@@ -86,6 +86,14 @@ Implements the core `ProjectionStore` contract:
 
 ### MySQL projection definitions
 
+Before applying plans, hosts must ensure destination tables use InnoDB and
+preserve exact document identity in both unique keys and reconcile scopes.
+Use `VARBINARY(764)` for UTF-8 document keys (as in the system tables) or a
+binary, NO PAD collation. `utf8mb4_bin` ignores trailing spaces. Include the
+document key in every unique constraint that could trigger an upsert, and
+use exact keys for child IDs too. `migrate()` upgrades YORM tables only;
+it does not inspect or alter host tables.
+
 `YORM_MYSQL_DDL` and `createMysqlAdapter().migrate()` include `yorm_projection` (MySQL JSON with an InnoDB primary key of `(mapping_name, mapping_version)`). It is separate from `yorm_projection_state`, which still tracks runtime progress.
 
 ```ts

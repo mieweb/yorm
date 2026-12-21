@@ -185,6 +185,25 @@ it.skipIf(!url)(
   },
 );
 
+it.skipIf(!url)("keeps Unicode checkpoint names and trailing spaces distinct", async () => {
+  const adapter = await createTestAdapter();
+  try {
+    await adapter.migrate();
+    const mappingName = "rapports.médical";
+    for (const documentId of ["case1", "case1 "]) {
+      await adapter.projections.recordFailure({
+        documentId, documentType: "sample", mappingName, mappingVersion: 1, sourceDocumentVersion: 1,
+      }, documentId);
+    }
+    await adapter.migrate();
+    const failures = await adapter.projections.listFailures!();
+    expect(failures.map((row) => row.documentId).sort()).toEqual(["case1", "case1 "]);
+    expect(failures.every((row) => row.mappingName === mappingName)).toBe(true);
+  } finally {
+    await adapter.close();
+  }
+});
+
 describe("YORM_MYSQL_DDL", () => {
   it("creates the reusable system tables", () => {
     expect(YORM_MYSQL_DDL).toHaveLength(5);
@@ -201,21 +220,23 @@ describe("YORM_MYSQL_DDL", () => {
       YORM_MYSQL_DDL.find((sql) =>
         sql.includes("CREATE TABLE IF NOT EXISTS yorm_projection_state"),
       ),
-    ).toContain("document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin");
+    ).toContain("document_id VARBINARY(764)");
     expect(
       YORM_MYSQL_DDL.find((sql) =>
         sql.includes("CREATE TABLE IF NOT EXISTS yorm_document"),
       ),
-    ).toContain("document_type VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin");
+    ).toContain("document_type VARBINARY(764)");
   });
 
   it("uses MariaDB-compatible index inspection and sorts the primary key in JavaScript", async () => {
     const query = vi.fn(async (sql: string) => {
+      if (sql.startsWith("SELECT ENGINE")) return [[{ ENGINE: "InnoDB" }], []];
       if (sql.startsWith("SELECT COLUMN_NAME"))
         if (sql.includes("TABLE_NAME=?"))
           return [[
-            { COLUMN_NAME: "document_id", COLLATION_NAME: "utf8mb4_bin" },
-            { COLUMN_NAME: "document_type", COLLATION_NAME: "utf8mb4_bin" },
+            { COLUMN_NAME: "document_id", COLUMN_TYPE: "varbinary(764)" },
+            { COLUMN_NAME: "document_type", COLUMN_TYPE: "varbinary(764)" },
+            { COLUMN_NAME: "mapping_name", COLUMN_TYPE: "varbinary(764)" },
           ], []];
         else
         return [
@@ -250,8 +271,9 @@ describe("YORM_MYSQL_DDL", () => {
     expect(query.mock.calls.some(([sql]) => sql.includes("DROP PRIMARY KEY"))).toBe(false);
   });
 
-  it("upgrades document identity columns to exact Unicode collation", async () => {
+  it("upgrades legacy identities and nontransactional checkpoints", async () => {
     const query = vi.fn(async (sql: string) => {
+      if (sql.startsWith("SELECT ENGINE")) return [[{ ENGINE: "MyISAM" }], []];
       if (sql.startsWith("SELECT COLUMN_NAME"))
         return [[
           { COLUMN_NAME: "document_id", COLLATION_NAME: "utf8mb4_general_ci" },
@@ -270,10 +292,12 @@ describe("YORM_MYSQL_DDL", () => {
     });
     await upgradeProjectionState({ query } as never);
     expect(query).toHaveBeenCalledWith(
-      "ALTER TABLE yorm_document MODIFY document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
+      "ALTER TABLE yorm_document MODIFY document_id VARBINARY(764) NOT NULL",
     );
     expect(query).toHaveBeenCalledWith(
-      "ALTER TABLE yorm_projection_state MODIFY document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
+      "ALTER TABLE yorm_projection_state MODIFY document_id VARBINARY(764) NOT NULL",
     );
+    expect(query).toHaveBeenCalledWith("ALTER TABLE yorm_projection_state MODIFY mapping_name VARBINARY(764) NOT NULL");
+    expect(query).toHaveBeenCalledWith("ALTER TABLE yorm_projection_state ENGINE=InnoDB");
   });
 });

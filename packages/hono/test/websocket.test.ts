@@ -204,6 +204,37 @@ describe("@yorm/hono WebSocket route", () => {
     expect((await app.request("/yorm/docs/Patient/throwing")).status).toBe(404);
   });
 
+  it("exposes the first offline upload to whole-document validators", async () => {
+    const client = connect("/yorm/ws/Patient/first-json?guard=json");
+    const offline = new Y.Doc();
+    offline.getMap("resource").set("name", "First");
+    Y.applyUpdate(client.doc, Y.encodeStateAsUpdate(offline), client);
+    offline.destroy();
+    await until(() => documents.snapshots.has("Patient/first-json"), "initial upload accepted");
+    expect(client.closed).toBeNull();
+  });
+
+  it.each(["structs", "deletes"])("allows proposals unrelated to inherited %s", (kind) => {
+    const live = new Y.Doc();
+    const offline = new Y.Doc();
+    const proposal = new Y.Doc();
+    try {
+      offline.getMap("resource").set("value", 1);
+      const vector = Y.encodeStateVector(offline);
+      if (kind === "structs") offline.getMap("resource").set("another", 2);
+      else offline.getMap("resource").delete("value");
+      const update = Y.encodeStateAsUpdate(offline, vector);
+      expect(guardCanonicalWrites(live, update)).toBe(true);
+      Y.applyUpdate(live, update);
+      proposal.getMap("yorm:proposals").set("p1", "pending");
+      expect(guardCanonicalWrites(live, Y.encodeStateAsUpdate(proposal))).toBe(false);
+    } finally {
+      live.destroy();
+      offline.destroy();
+      proposal.destroy();
+    }
+  });
+
   it("preserves initialized root types for whole-document validators", async () => {
     const writer = connect("/yorm/ws/Patient/json-validator");
     await until(() => writer.synced, "writer synced");

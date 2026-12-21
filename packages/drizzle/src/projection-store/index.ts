@@ -206,7 +206,7 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
           sourceDocumentVersion: checkpoint.sourceDocumentVersion,
           sourceHash: checkpoint.sourceHash ?? null,
           status: "error",
-          resultJson: checkpoint.resultJson ?? null,
+          resultJson: null,
           projectedAt: new Date(),
           error,
         })
@@ -220,7 +220,6 @@ export function drizzleProjectionStore<TSchema extends Record<string, unknown>>(
             sourceDocumentVersion: checkpoint.sourceDocumentVersion,
             sourceHash: checkpoint.sourceHash ?? null,
             status: "error",
-            resultJson: checkpoint.resultJson ?? null,
             projectedAt: new Date(),
             error,
           },

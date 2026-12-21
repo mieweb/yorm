@@ -6,9 +6,9 @@
  * that creates the `yorm_*` system tables. Unlike SQLite's, `migrate()` and
  * `close()` are asynchronous because the driver is.
  */
-import { drizzle } from "drizzle-orm/mysql2";
-import type { MySql2Database } from "drizzle-orm/mysql2";
-import mysql from "mysql2/promise";
+import { createRequire } from "node:module";
+import type { MySql2Database, drizzle as mysqlDrizzle } from "drizzle-orm/mysql2";
+import type mysql from "mysql2/promise";
 import type { DocumentStore, ProjectionStore } from "@yorm/core";
 import { drizzleMysqlDocumentStore } from "./document-store/mysql.js";
 import { drizzleMysqlProjectionStore } from "./projection-store/mysql.js";
@@ -17,8 +17,8 @@ import type { DrizzleProjectionStoreOptions } from "./projection-store/shared.js
 /** DDL for the YORM system tables (idempotent; exported for reuse in tests and tooling). */
 export const YORM_MYSQL_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS yorm_document (
-    document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
-    document_type VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    document_id VARBINARY(764) NOT NULL,
+    document_type VARBINARY(764) NOT NULL,
     encoded_state LONGBLOB NOT NULL,
     document_version INT NOT NULL,
     created_at DATETIME(3) NOT NULL,
@@ -27,8 +27,8 @@ export const YORM_MYSQL_DDL: readonly string[] = [
   )`,
   `CREATE TABLE IF NOT EXISTS yorm_update (
     update_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
-    document_type VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    document_id VARBINARY(764) NOT NULL,
+    document_type VARBINARY(764),
     document_version INT NOT NULL,
     encoded_update LONGBLOB NOT NULL,
     actor VARCHAR(191),
@@ -37,8 +37,8 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     INDEX yorm_update_document (document_id, document_version)
   )`,
   `CREATE TABLE IF NOT EXISTS yorm_projection_state (
-    document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
-    mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    document_id VARBINARY(764) NOT NULL,
+    mapping_name VARBINARY(764) NOT NULL,
     mapping_version INT NOT NULL,
     source_document_version INT NOT NULL,
     source_hash VARCHAR(64),
@@ -47,7 +47,7 @@ export const YORM_MYSQL_DDL: readonly string[] = [
     projected_at DATETIME(3) NOT NULL,
     error TEXT,
     PRIMARY KEY (document_id, mapping_name, mapping_version)
-  )`,
+  ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS yorm_projection (
     mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     mapping_version INT NOT NULL,
@@ -89,24 +89,35 @@ export interface MysqlAdapter {
 }
 
 export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
+  const [tables] = await pool.query<mysql.RowDataPacket[]>(
+    "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='yorm_projection_state'",
+  );
+  if (tables[0]?.ENGINE !== "InnoDB") {
+    await pool.query("ALTER TABLE yorm_projection_state ENGINE=InnoDB");
+  }
   for (const [table, columns] of [
     ["yorm_document", ["document_id", "document_type"]],
     ["yorm_update", ["document_id", "document_type"]],
+    ["yorm_projection_state", ["document_id", "mapping_name"]],
   ] as const) {
     const [metadata] = await pool.query<mysql.RowDataPacket[]>(
-      "SELECT COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
+      "SELECT COLUMN_NAME, COLUMN_TYPE, CHARACTER_SET_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
       [table],
     );
     for (const column of columns) {
-      if (metadata.find((row) => row.COLUMN_NAME === column)?.COLLATION_NAME === "utf8mb4_bin") continue;
-      await pool.query(
-        `ALTER TABLE ${table} MODIFY ${column} VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` +
-          (column === "document_id" ? " NOT NULL" : table === "yorm_document" ? " NOT NULL" : " NULL"),
-      );
+      const info = metadata.find((row) => row.COLUMN_NAME === column);
+      if (info?.COLUMN_TYPE === "varbinary(764)") continue;
+      const nullable = table === "yorm_update" && column === "document_type" ? "NULL" : "NOT NULL";
+      const modify = `ALTER TABLE ${table} MODIFY ${column}`;
+      // VARBINARY preserves bytes, so transcode legacy non-UTF columns first.
+      if (info?.CHARACTER_SET_NAME && !["utf8mb4", "ascii", "utf8mb3", "utf8"].includes(info.CHARACTER_SET_NAME)) {
+        await pool.query(`${modify} VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin ${nullable}`);
+      }
+      await pool.query(`${modify} VARBINARY(764) ${nullable}`);
     }
   }
   const [columns] = await pool.query<mysql.RowDataPacket[]>(
-    "SELECT COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='yorm_projection_state'",
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='yorm_projection_state'",
   );
   const names = new Set(columns.map((row) => String(row.COLUMN_NAME)));
   for (const [column, ddl] of [
@@ -114,16 +125,6 @@ export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
     ["result_json", "ALTER TABLE yorm_projection_state ADD COLUMN result_json JSON NULL"],
   ] as const) {
     if (!names.has(column)) await pool.query(ddl);
-  }
-  if (columns.find((row) => row.COLUMN_NAME === "document_id")?.COLLATION_NAME !== "utf8mb4_bin") {
-    await pool.query(
-      "ALTER TABLE yorm_projection_state MODIFY document_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
-    );
-  }
-  if (columns.find((row) => row.COLUMN_NAME === "mapping_name")?.COLLATION_NAME !== "ascii_bin") {
-    await pool.query(
-      "ALTER TABLE yorm_projection_state MODIFY mapping_name VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
-    );
   }
   const [keys] = await pool.query<mysql.RowDataPacket[]>(
     "SHOW INDEX FROM yorm_projection_state WHERE Key_name='PRIMARY'",
@@ -140,6 +141,9 @@ export async function upgradeProjectionState(pool: mysql.Pool): Promise<void> {
 
 /** Creates a ready-to-use MySQL adapter (await `migrate()` before first use). */
 export function createMysqlAdapter(options: MysqlAdapterOptions): MysqlAdapter {
+  const require = createRequire(import.meta.url);
+  const driver: typeof mysql = require("mysql2/promise");
+  const { drizzle }: { drizzle: typeof mysqlDrizzle } = require("drizzle-orm/mysql2");
   // Dates are stored as DATETIME(3) and read back as UTC strings by Drizzle, so
   // the pool must not re-interpret them in the server's local zone.
   const connection = options.url
@@ -152,7 +156,7 @@ export function createMysqlAdapter(options: MysqlAdapterOptions): MysqlAdapter {
         database: options.database ?? "yorm",
         timezone: "Z",
       };
-  const pool = mysql.createPool({
+  const pool = driver.createPool({
     ...connection,
     multipleStatements: false,
     // The server's wait_timeout kills idle connections; without these each

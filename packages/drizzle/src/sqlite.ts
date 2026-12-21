@@ -6,9 +6,9 @@
  * implements the `YORM_DB` plumbing so M9 backends slot in without touching
  * example code.
  */
-import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import { createRequire } from "node:module";
+import type Database from "better-sqlite3";
+import type { BetterSQLite3Database, drizzle as sqliteDrizzle } from "drizzle-orm/better-sqlite3";
 import type { DocumentStore, ProjectionStore } from "@yorm/core";
 import { drizzleDocumentStore } from "./document-store/index.js";
 import { drizzleProjectionStore } from "./projection-store/index.js";
@@ -90,8 +90,7 @@ function upgradeSqliteProjectionState(sqlite: Database.Database): void {
       generationKeyed === "document_id,mapping_name,mapping_version") return;
   const sourceHash = names.has("source_hash") ? "source_hash" : "NULL";
   const resultJson = names.has("result_json") ? "result_json" : "NULL";
-  sqlite.exec(`
-    BEGIN;
+  sqlite.transaction(() => sqlite.exec(`
     CREATE TABLE yorm_projection_state_new (
       document_id TEXT NOT NULL,
       mapping_name TEXT NOT NULL,
@@ -113,13 +112,15 @@ function upgradeSqliteProjectionState(sqlite: Database.Database): void {
     FROM yorm_projection_state;
     DROP TABLE yorm_projection_state;
     ALTER TABLE yorm_projection_state_new RENAME TO yorm_projection_state;
-    COMMIT;
-  `);
+  `))();
 }
 
 /** Creates a ready-to-use SQLite adapter (call `migrate()` before first use). */
 export function createSqliteAdapter(options?: SqliteAdapterOptions): SqliteAdapter {
-  const sqlite = new Database(options?.file ?? ":memory:");
+  const require = createRequire(import.meta.url);
+  const Driver: typeof Database = require("better-sqlite3");
+  const { drizzle }: { drizzle: typeof sqliteDrizzle } = require("drizzle-orm/better-sqlite3");
+  const sqlite = new Driver(options?.file ?? ":memory:");
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
   const db = drizzle(sqlite);

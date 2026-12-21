@@ -221,7 +221,7 @@ export function createHttpRoutes(
         mappings.map(async (mapping) => ({
           mappingName: mapping.name,
           mappingVersion: mapping.version,
-          state: await yorm.stores.projections.getState(id, mapping.name),
+          state: await yorm.stores.projections.getState(id, mapping.name, mapping.version),
         })),
       );
       return json({ ...state, checkpoints });

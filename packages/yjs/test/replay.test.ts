@@ -189,8 +189,24 @@ describe("retryFailedProjections", () => {
     expect(result.attempted).toBe(1);
     expect(result.succeeded).toBe(0);
     expect(result.failed).toEqual([
-      { documentId: "c9", error: 'mapping "retired.Mapping" is not registered with this Yorm' },
+      { documentId: "c9", error: 'mapping "retired.Mapping@1" is not registered with this Yorm' },
     ]);
+  });
+
+  it("does not substitute a registered revision for a retired one", async () => {
+    const { yorm, projections } = await seededYorm();
+    const mapping = yorm.mappings[0]!;
+    await projections.recordFailure({
+      documentId: "c1",
+      documentType: mapping.documentType,
+      mappingName: mapping.name,
+      mappingVersion: mapping.version + 1,
+      sourceDocumentVersion: 1,
+    }, "old failure");
+    const result = await retryFailedProjections(yorm);
+    expect(result.succeeded).toBe(0);
+    expect(result.failed[0]?.error).toContain(`${mapping.name}@${mapping.version + 1}`);
+    expect(await projections.listFailures()).toHaveLength(1);
   });
 
   it("throws a clear error when the store lacks listFailures()", async () => {

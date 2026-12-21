@@ -163,10 +163,13 @@ export async function retryFailedProjections(
   const result: ReplayResult = { attempted: 0, succeeded: 0, failed: [] };
   const failures = await projections.listFailures();
   for (const failure of failures) {
-    const mapping = yorm.mappings.find((candidate) => candidate.name === failure.mappingName);
+    const mapping = yorm.mappings.find(
+      (candidate) =>
+        candidate.name === failure.mappingName && candidate.version === failure.mappingVersion,
+    );
     if (!mapping) {
       result.attempted += 1;
-      const error = `mapping "${failure.mappingName}" is not registered with this Yorm`;
+      const error = `mapping "${failure.mappingName}@${failure.mappingVersion}" is not registered with this Yorm`;
       result.failed.push({ documentId: failure.documentId, error });
       if (onError === "throw") {
         throw new Error(error);
