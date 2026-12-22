@@ -134,12 +134,44 @@ Query params:
   policies” below. (`?mode=` names HOW a connection writes; `?role=` names
   WHO is connecting.)
 
+### Pre-apply validation
+
+For raw (non-lens) sockets, optional synchronous
+`onValidateSyncUpdate(request, docRef, before, after)` runs before applying a
+document update. `before` is the live document (do not mutate it); `after` is a
+disposable scratch document containing the proposed state. Only a synchronous
+`true` permits an update. Any other return value (including a Promise)
+refuses the entire payload with close code 1008, without persistence or fan-out.
+Scratch roots retain the live document's initialized types for `toJSON()` checks.
+Custom codecs should register permitted roots in `initializeRoots(doc)` without
+validating existing values. Untyped roots are refused before the hook runs.
+Malformed messages, throwing validators, and updates with unresolved CRDT
+dependencies are also refused with code 1008 rather than retained for later replay.
+The hook covers both Update and SyncStep2/offline uploads, but not awareness or
+SyncStep1. Lens writes continue through their role policy; HTTP writes still
+require appropriate codec/route authorization. The scratch replay adds
+per-update work only when the hook is configured.
+
 ### Write modes & the canonical-write guard (PLAN.md M7)
 
 A WebSocket connection's write scope is chosen at upgrade time: `?mode=proposer`
 connections are authorized via `onAuthorizeWrite(request, docRef, "proposals")`,
 all others via `onAuthorizeWrite(request, docRef, "canonical")` (refusal closes
-with `1008`; v1 has no read-only sockets).
+with `1008` by default).
+
+With `allowReadOnlySockets: true`, a read-authorized connection whose write
+hook returns false instead syncs read-only. It receives the existing document
+and subsequent updates, and can exchange awareness and non-mutating sync
+messages. Any document-changing Update or SyncStep2 upload closes it with
+`1008` before applying, persisting, or broadcasting the update. This includes
+changes outside the canonical subtree and CRDT changes with unchanged JSON.
+Exception: a read-only policy lens may be rebuilt with new Yjs identities after
+the last client leaves. A conflicting SyncStep2 closes with `4009` instead.
+On `4009`, discard the **derived read-only** document and its local cache,
+create a fresh empty `Y.Doc`, and reconnect without replaying old lens state.
+Never reset a writable or canonical document in response to this signal.
+Read-only connections cannot change the room's projection policy. HTTP write
+authorization and the default write-required upgrade behavior are unchanged.
 
 On **proposer** connections, incoming sync updates that would modify the
 canonical root map are refused. Full CRDT-level per-subtree write refusal is
@@ -211,12 +243,19 @@ for lens roles via `onAuthorize`/`onAuthorizeWrite`.
 
 ```ts
 interface YormServerOptions {
+  allowReadOnlySockets?: boolean; // opt-in read-only fallback on denied writes
   onAuthorize?: (request: YormRequest, docRef: DocRef) => boolean | Promise<boolean>;
   onAuthorizeWrite?: (
     request: YormRequest,
     docRef: DocRef,
     scope: "canonical" | "proposals",
   ) => boolean | Promise<boolean>; // per-subtree write rules (PLAN.md M7)
+  onValidateSyncUpdate?: (
+    request: YormRequest,
+    docRef: { type: string; id: string },
+    before: Y.Doc,
+    after: Y.Doc,
+  ) => boolean; // raw WebSocket updates, before persistence or broadcast
   rolePolicies?: RolePolicy[]; // policy-lens roles (role-security POC), see above
   defaultPolicy?: ProjectionTriggerPolicy; // applied when a session is opened
   maxLagMs?: number; // server-level safety flush cap for deferred policies

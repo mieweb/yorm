@@ -43,6 +43,7 @@ describe("createSqliteAdapter", () => {
       .all() as Array<{ name: string }>;
     expect(tables.map((t) => t.name).sort()).toEqual([
       "yorm_document",
+      "yorm_projection_generation",
       "yorm_projection_state",
       "yorm_update",
     ]);
@@ -50,8 +51,74 @@ describe("createSqliteAdapter", () => {
   });
 
   it("exports the system-table DDL", () => {
-    expect(YORM_SQLITE_DDL).toHaveLength(3);
+    expect(YORM_SQLITE_DDL).toHaveLength(4);
     expect(YORM_SQLITE_DDL.every((ddl) => ddl.includes("CREATE TABLE IF NOT EXISTS"))).toBe(true);
+    expect(YORM_SQLITE_DDL.join("\n")).toContain("yorm_projection_generation");
+  });
+
+  it("upgrades existing projection checkpoints without losing rows", () => {
+    const adapter = createSqliteAdapter();
+    adapter.migrate();
+    const sqlite = adapter.db.$client;
+    sqlite.exec(`
+      DROP TABLE yorm_projection_state;
+      CREATE TABLE yorm_projection_state (
+        document_id TEXT NOT NULL,
+        mapping_name TEXT NOT NULL,
+        mapping_version INTEGER NOT NULL,
+        source_document_version INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        projected_at INTEGER NOT NULL,
+        error TEXT,
+        PRIMARY KEY (document_id, mapping_name)
+      );
+      INSERT INTO yorm_projection_state
+        (document_id,mapping_name,mapping_version,source_document_version,status,projected_at)
+      VALUES ('doc-1','example.mapping',2,7,'ok',1234);
+      INSERT INTO yorm_document VALUES ('doc-1', 'Contact', X'', 7, 0, 0);
+      CREATE VIEW reports AS SELECT * FROM yorm_projection_state;
+    `);
+    expect(() => adapter.migrate()).toThrow(/reports/);
+    expect(sqlite.inTransaction).toBe(false);
+    sqlite.exec("DROP VIEW reports");
+    sqlite.exec(`
+      CREATE TABLE dependent (id TEXT, mapping TEXT,
+        FOREIGN KEY (id, mapping) REFERENCES yorm_projection_state(document_id, mapping_name)
+        ON DELETE CASCADE);
+      INSERT INTO dependent VALUES ('doc-1', 'example.mapping');
+    `);
+    expect(() => adapter.migrate()).toThrow(/foreign key from dependent/);
+    expect(sqlite.prepare("SELECT id FROM dependent").pluck().get()).toBe("doc-1");
+    sqlite.exec("DROP TABLE dependent");
+    sqlite.exec("CREATE INDEX report_status ON yorm_projection_state(status)");
+    expect(() => adapter.migrate()).toThrow(/report_status/);
+    sqlite.exec("DROP INDEX report_status");
+    sqlite.exec("CREATE TRIGGER audit_state AFTER INSERT ON yorm_projection_state BEGIN SELECT 1; END");
+    expect(() => adapter.migrate()).toThrow(/audit_state/);
+    sqlite.exec("DROP TRIGGER audit_state");
+    sqlite.exec("ALTER TABLE yorm_projection_state ADD COLUMN audit_note TEXT");
+    sqlite.exec("UPDATE yorm_projection_state SET audit_note = 'preserve me'");
+    expect(() => adapter.migrate()).toThrow(/custom columns or constraints/);
+    expect(sqlite.prepare("SELECT audit_note FROM yorm_projection_state").pluck().get()).toBe("preserve me");
+    sqlite.exec("ALTER TABLE yorm_projection_state DROP COLUMN audit_note");
+    sqlite.exec("INSERT INTO yorm_document VALUES ('doc-1', 'Other', X'', 7, 0, 0)");
+    expect(() => adapter.migrate()).toThrow(/ambiguous/);
+    sqlite.exec("DELETE FROM yorm_document WHERE document_type = 'Other'");
+    adapter.migrate();
+    expect(sqlite.prepare("SELECT * FROM yorm_projection_state").get()).toMatchObject({
+      document_id: "doc-1",
+      document_type: "Contact",
+      mapping_name: "example.mapping",
+      mapping_version: 2,
+      source_document_version: 7,
+      source_hash: null,
+      result_json: null,
+      status: "ok",
+    });
+    const key = sqlite.pragma("table_info(yorm_projection_state)") as Array<{ name: string; pk: number }>;
+    expect(key.filter(column => column.pk).sort((a, b) => a.pk - b.pk).map(column => column.name))
+      .toEqual(["document_id", "mapping_name", "mapping_version", "document_type"]);
+    adapter.close();
   });
 });
 
@@ -87,9 +154,19 @@ describe("drizzleProjectionStore.listFailures", () => {
       documentVersion: 4,
       origin: "replay",
       operations: [],
-      checkpoint: { ...checkpoint, sourceDocumentVersion: 4 },
+      checkpoint: { ...checkpoint, sourceDocumentVersion: 4, sourceHash: "committed", resultJson: { total: 42 } },
     });
     expect(await adapter.projections.listFailures!()).toEqual([]);
+    await adapter.projections.recordFailure(
+      { ...checkpoint, sourceDocumentVersion: 5, resultJson: { total: 99 } },
+      "not committed",
+    );
+    expect(await adapter.projections.getState("Contact", "c1", "contacts.Contact", 1)).toMatchObject({
+      status: "error",
+      resultJson: { total: 42 },
+      sourceDocumentVersion: 4,
+      sourceHash: "committed",
+    });
     adapter.close();
   });
 });
@@ -179,8 +256,13 @@ describe("resolveBackend", () => {
     expect(resolveBackend("SQLite")).toBe("sqlite");
   });
 
+  it("resolves the mysql backend, mariadb included", () => {
+    expect(resolveBackend("mysql")).toBe("mysql");
+    expect(resolveBackend("MariaDB")).toBe("mysql");
+  });
+
   it("names Milestone 9 for planned backends", () => {
-    for (const backend of ["pglite", "postgres", "mariadb", "mongodb"]) {
+    for (const backend of ["pglite", "postgres", "mongodb"]) {
       expect(() => resolveBackend(backend)).toThrow(/Milestone 9/);
     }
   });

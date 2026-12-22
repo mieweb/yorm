@@ -91,13 +91,54 @@ function encodeAwareness(awareness: awarenessProtocol.Awareness, clients: number
   return toFrame(encoder);
 }
 
+function sameBytes(left?: Uint8Array | null, right?: Uint8Array | null): boolean {
+  return left === right || (!!left && !!right && left.length === right.length &&
+    left.every((byte, index) => byte === right[index]));
+}
+
+/** Reject deferred writes, not unrelated dependencies inherited from the live doc. */
+function applyToScratch(scratch: Y.Doc, update: Uint8Array): boolean {
+  const structs = scratch.store.pendingStructs?.update;
+  const deletes = scratch.store.pendingDs;
+  Y.applyUpdate(scratch, update);
+  const remaining = scratch.store.pendingStructs?.update;
+  return (!remaining || sameBytes(structs, remaining)) &&
+    (!scratch.store.pendingDs || sameBytes(deletes, scratch.store.pendingDs));
+}
+
+function validateScratchUpdate(scratch: Y.Doc, payload: Uint8Array): boolean {
+  const knownRoots = new Set(scratch.share.values());
+  let changedUntypedRoot = false;
+  scratch.once("afterTransaction", (transaction: Y.Transaction) => {
+    for (const type of transaction.changed.keys()) {
+      let root = type;
+      while (root._item?.parent instanceof Y.AbstractType) root = root._item.parent;
+      if (root.constructor === Y.AbstractType) changedUntypedRoot = true;
+    }
+  });
+  return applyToScratch(scratch, payload) && !changedUntypedRoot &&
+    ![...scratch.share.values()].some((root) => root.constructor === Y.AbstractType && !knownRoots.has(root));
+}
+
+function isAcceptedValidation(result: unknown): boolean {
+  if (result === true) return true;
+  if ((typeof result === "object" && result !== null) || typeof result === "function") {
+    void Promise.resolve(result).catch((error: unknown) => {
+      console.error("YORM asynchronous WebSocket validator failed", error);
+    });
+  }
+  return false;
+}
+
 /**
  * Proposer-mode canonical-write guard (PLAN.md M7, decision #11).
  *
  * Returns `true` when applying `update` would change the canonical subtree
  * (`doc.getMap(rootKey)`): the live doc's state is replayed onto a scratch
  * `Y.Doc`, the update is applied there, and the canonical subtree's JSON is
- * compared before/after. The live doc is never touched.
+ * compared before/after. Updates leaving new or changed pending structs or
+ * deletes are also refused. Unchanged inherited dependencies are allowed.
+ * The live doc is never touched.
  *
  * v1 tradeoff (documented): CRDT-level per-subtree write refusal is complex,
  * so proposer connections pay an encode + double-apply on a scratch doc per
@@ -117,8 +158,10 @@ export function guardCanonicalWrites(
   try {
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
     const before = JSON.stringify(scratch.getMap(rootKey).toJSON());
-    Y.applyUpdate(scratch, update);
-    return JSON.stringify(scratch.getMap(rootKey).toJSON()) !== before;
+    return (
+      !applyToScratch(scratch, update) ||
+      JSON.stringify(scratch.getMap(rootKey).toJSON()) !== before
+    );
   } finally {
     scratch.destroy();
   }
@@ -136,6 +179,19 @@ function updatePayloadOf(data: Uint8Array): Uint8Array | null {
     return decoding.readVarUint8Array(decoder);
   }
   return null;
+}
+
+function updateChangesDocument(doc: Y.Doc, update: Uint8Array): boolean {
+  const scratch = new Y.Doc();
+  try {
+    Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
+    const before = Y.encodeStateAsUpdate(scratch);
+    Y.applyUpdate(scratch, update);
+    const after = Y.encodeStateAsUpdate(scratch);
+    return !sameBytes(before, after);
+  } finally {
+    scratch.destroy();
+  }
 }
 
 function createRoom(
@@ -241,23 +297,19 @@ export function createWebSocketEndpoint(
 ): YormWebSocketEndpoint {
   const rooms = new Map<string, Room>();
 
-  const getRoom = async (type: string, id: string, role: string | undefined): Promise<Room> => {
+  const getRoom = async (type: string, id: string, role: string | undefined, writable: boolean): Promise<Room> => {
     const policy = policyFor(options.rolePolicies, type, role);
     // Lens rooms are per (document, role) so every socket in a room sees the
     // same derived doc; canonical rooms stay per document.
     const key = policy ? `${type}/${id}#role=${role}` : `${type}/${id}`;
+    const session = await sessions.get(type, id, writable);
     let room = rooms.get(key);
     if (!room) {
-      const session = await sessions.get(type, id);
-      // Re-check: a concurrent open may have created the room while awaiting.
-      room = rooms.get(key);
-      if (!room) {
-        const lens = policy
-          ? createPolicyLens(session, policy, { role: role!, documentType: type, documentId: id })
-          : null;
-        room = createRoom(lens ?? session, session, lens, () => rooms.delete(key));
-        rooms.set(key, room);
-      }
+      const lens = policy
+        ? createPolicyLens(session, policy, { role: role!, documentType: type, documentId: id })
+        : null;
+      room = createRoom(lens ?? session, session, lens, () => rooms.delete(key));
+      rooms.set(key, room);
     }
     return room;
   };
@@ -272,25 +324,26 @@ export function createWebSocketEndpoint(
       // HOW they write. A role with a policy syncs through its lens (the
       // policy governs reads and writes); `?mode=proposer` connections may
       // only write the proposals subtree; everything else is a canonical
-      // writer (v1: no read-only sockets).
+      // writer, unless the host opts into read-only fallback.
       const hasLens = policyFor(options.rolePolicies, type, role) !== null;
       const scope: WriteScope =
         !hasLens && request.query("mode") === "proposer" ? "proposals" : "canonical";
-      if (
-        !(await authorize(request, options, type, id)) ||
-        !(await authorizeWrite(request, options, type, id, scope))
-      ) {
+      if (!(await authorize(request, options, type, id))) {
+        return refuse("forbidden");
+      }
+      const writable = await authorizeWrite(request, options, type, id, scope);
+      if (!writable && !options.allowReadOnlySockets) {
         return refuse("forbidden");
       }
       const guardCanonical = scope === "proposals";
-      const room = await getRoom(type, id, hasLens ? role : undefined);
+      const room = await getRoom(type, id, hasLens ? role : undefined, writable);
       const policy = policyFromQuery(request.query("policy"), request.query("idleMs"));
 
       return {
         onOpen(socket) {
           room.sockets.add(socket);
           room.controlledIds.set(socket, new Set());
-          if (policy !== null) {
+          if (writable && policy !== null) {
             room.session.setPolicy(policy);
           }
           socket.send(encodeSyncStep1(room.source.doc));
@@ -300,59 +353,112 @@ export function createWebSocketEndpoint(
           }
         },
         onMessage(socket, data) {
-          const decoder = decoding.createDecoder(data);
-          switch (decoding.readVarUint(decoder)) {
-            case MESSAGE_SYNC: {
-              if (room.lens) {
-                const payload = updatePayloadOf(data);
-                if (payload !== null) {
-                  // Doc-mutating message: route it through the lens (policy
-                  // validation + canonical write-back). Fan-out is
-                  // synchronous, so mark this socket as the origin.
-                  room.currentOrigin = socket;
-                  try {
-                    const result = room.lens.applyClientUpdate(payload);
-                    if (!result.allowed) {
-                      socket.close(1008, result.reason);
+          try {
+            const decoder = decoding.createDecoder(data);
+            switch (decoding.readVarUint(decoder)) {
+              case MESSAGE_SYNC: {
+                if (!writable) {
+                  const payload = updatePayloadOf(data);
+                  if (payload !== null) {
+                    if (updateChangesDocument(room.source.doc, payload)) {
+                      if (room.lens && decoding.readVarUint(decoder) === syncProtocol.messageYjsSyncStep2) {
+                        socket.close(4009, "reset read-only lens and reconnect with an empty document");
+                        return;
+                      }
+                      socket.close(1008, "read-only connection: document writes are forbidden");
                     }
-                  } finally {
-                    room.currentOrigin = null;
+                    // A normal sync includes a no-op SyncStep2, even for readers.
+                    return;
                   }
-                  return;
                 }
-                // SyncStep1 never mutates the doc — fall through and reply
-                // with the lens doc's state.
-              }
-              if (guardCanonical) {
-                const payload = updatePayloadOf(data);
-                if (payload !== null && guardCanonicalWrites(room.session.doc, payload)) {
-                  // Refuse the update entirely (never applied server-side).
-                  socket.close(1008, "proposer role: canonical writes are forbidden");
-                  return;
+                if (room.lens) {
+                  const payload = updatePayloadOf(data);
+                  if (payload !== null) {
+                    // Doc-mutating message: route it through the lens (policy
+                    // validation + canonical write-back). Fan-out is
+                    // synchronous, so mark this socket as the origin.
+                    room.currentOrigin = socket;
+                    try {
+                      const result = room.lens.applyClientUpdate(payload);
+                      if (!result.allowed) {
+                        socket.close(1008, result.reason);
+                      }
+                    } finally {
+                      room.currentOrigin = null;
+                    }
+                    return;
+                  }
+                  // SyncStep1 never mutates the doc — fall through and reply
+                  // with the lens doc's state.
                 }
+                if (guardCanonical) {
+                  const payload = updatePayloadOf(data);
+                  if (payload !== null && guardCanonicalWrites(room.session.doc, payload)) {
+                    // Refuse the update entirely (never applied server-side).
+                    socket.close(1008, "proposer role: canonical writes are forbidden");
+                    return;
+                  }
+                }
+                if (options.onValidateSyncUpdate) {
+                  const payload = updatePayloadOf(data);
+                  if (payload !== null) {
+                    const scratch = new Y.Doc();
+                    try {
+                      for (const [name, root] of room.session.doc.share) {
+                        if (root instanceof Y.Map) scratch.getMap(name);
+                        else if (root instanceof Y.Array) scratch.getArray(name);
+                        else if (root instanceof Y.XmlText) scratch.get(name, Y.XmlText);
+                        else if (root instanceof Y.Text) scratch.getText(name);
+                        else if (root instanceof Y.XmlElement) scratch.get(name, Y.XmlElement);
+                        else if (root instanceof Y.XmlFragment) scratch.getXmlFragment(name);
+                      }
+                      Y.applyUpdate(scratch, Y.encodeStateAsUpdate(room.session.doc));
+                      const before = Y.encodeStateAsUpdate(scratch);
+                      const valid = validateScratchUpdate(scratch, payload);
+                      if (valid && sameBytes(before, Y.encodeStateAsUpdate(scratch))) return;
+                      if (
+                        !valid ||
+                        !isAcceptedValidation(options.onValidateSyncUpdate(
+                          request,
+                          { type, id },
+                          room.session.doc,
+                          scratch,
+                        ))
+                      ) {
+                        socket.close(1008, "document update refused");
+                        return;
+                      }
+                    } finally {
+                      scratch.destroy();
+                    }
+                  }
+                }
+                const encoder = encoding.createEncoder();
+                encoding.writeVarUint(encoder, MESSAGE_SYNC);
+                // Applying the message mutates the doc; fan-out is synchronous,
+                // so mark this socket as the origin for the duration.
+                room.currentOrigin = socket;
+                try {
+                  syncProtocol.readSyncMessage(decoder, encoder, room.source.doc, socket);
+                } finally {
+                  room.currentOrigin = null;
+                }
+                if (encoding.length(encoder) > 1) {
+                  socket.send(toFrame(encoder));
+                }
+                break;
               }
-              const encoder = encoding.createEncoder();
-              encoding.writeVarUint(encoder, MESSAGE_SYNC);
-              // Applying the message mutates the doc; fan-out is synchronous,
-              // so mark this socket as the origin for the duration.
-              room.currentOrigin = socket;
-              try {
-                syncProtocol.readSyncMessage(decoder, encoder, room.source.doc, socket);
-              } finally {
-                room.currentOrigin = null;
-              }
-              if (encoding.length(encoder) > 1) {
-                socket.send(toFrame(encoder));
-              }
-              break;
+              case MESSAGE_AWARENESS:
+                awarenessProtocol.applyAwarenessUpdate(
+                  room.awareness,
+                  decoding.readVarUint8Array(decoder),
+                  socket,
+                );
+                break;
             }
-            case MESSAGE_AWARENESS:
-              awarenessProtocol.applyAwarenessUpdate(
-                room.awareness,
-                decoding.readVarUint8Array(decoder),
-                socket,
-              );
-              break;
+          } catch (error) {
+            console.error("YORM WebSocket message handling failed", error);
+            socket.close(1008, "invalid document message or validation failure");
           }
         },
         onClose(socket) {

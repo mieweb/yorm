@@ -10,6 +10,8 @@ import * as Y from "yjs";
 
 /** Reads/writes a materialized domain object from/to a `Y.Doc`. */
 export interface DocumentCodec<T> {
+  /** Register trusted root types without reading or validating their contents. */
+  initializeRoots?(doc: Y.Doc): void;
   read(doc: Y.Doc): T;
   write(doc: Y.Doc, value: T): void;
 }
@@ -59,6 +61,9 @@ function toYValue(value: unknown): unknown {
  */
 export function jsonCodec<T = unknown>(rootKey: string = DEFAULT_ROOT_KEY): DocumentCodec<T> {
   return {
+    initializeRoots(doc) {
+      doc.getMap(rootKey);
+    },
     read(doc: Y.Doc): T {
       return doc.getMap(rootKey).toJSON() as T;
     },

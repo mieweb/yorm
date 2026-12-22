@@ -26,6 +26,9 @@ export function fhirResource<T extends FhirResource = FhirResource>(
   const json = jsonCodec<T>();
   return {
     resourceType,
+    initializeRoots(doc) {
+      json.initializeRoots?.(doc);
+    },
     read(doc: Y.Doc): T {
       const value = json.read(doc);
       const actual = (value as Record<string, unknown>).resourceType;

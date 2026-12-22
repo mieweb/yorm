@@ -19,7 +19,7 @@ graph TB
 
   subgraph Transport["@yorm/server — REST + WebSocket protocol<br/>mounted by @yorm/hono, @yorm/fastify or @yorm/express"]
     HttpApi["HTTP API<br/>GET/PUT/PATCH /docs, projection-state,<br/>flush, proposals routes"]
-    WsEndpoint["WS /ws/:type/:id<br/>y-protocols sync + awareness,<br/>role guard (proposer vs editor)"]
+    WsEndpoint["WS /ws/:type/:id<br/>y-protocols sync + awareness,<br/>role guard + optional pre-apply validation"]
   end
 
   subgraph Engine["@yorm/yjs — canonical document runtime"]
@@ -71,6 +71,16 @@ contacts examples); the two runnable examples are
 (lossless Contacts ⇄ FHIR Patient POC) and
 [examples/patient-collab-demo](../examples/patient-collab-demo/README.md)
 (two-browser collaborative editor with live SQL rows and suggestion mode).
+
+The shared WebSocket transport supports opt-in read-only connections when
+read authorization succeeds but write authorization does not. See the
+[server write-mode contract](../packages/server/README.md#write-modes--the-canonical-write-guard-planmd-m7)
+for sync and mutation enforcement.
+
+Hosts can also opt into [versioned JSON projection definitions](../packages/core/README.md#json-projection-definitions).
+The JSON compiler produces ordinary mappings for the same planner, and the optional
+[MySQL definition store](../packages/drizzle/README.md#mysql-projection-definitions)
+keeps immutable definitions separate from per-document checkpoints.
 
 ## Implemented packages
 

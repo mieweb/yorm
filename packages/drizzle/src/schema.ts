@@ -29,11 +29,7 @@ export const yormDocument = sqliteTable(
 export const yormUpdate = sqliteTable("yorm_update", {
   updateId: integer("update_id").primaryKey({ autoIncrement: true }),
   documentId: text("document_id").notNull(),
-  /**
-   * Nullable: core's `DocumentUpdate` carries no `documentType`, so
-   * `appendUpdate` cannot populate it. Reserved for future use; updates are
-   * addressed by `document_id` alone.
-   */
+  /** Nullable only for legacy entries with unknown document type. */
   documentType: text("document_type"),
   documentVersion: integer("document_version").notNull(),
   encodedUpdate: blob("encoded_update", { mode: "buffer" }).notNull(),
@@ -42,19 +38,44 @@ export const yormUpdate = sqliteTable("yorm_update", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-/** Per-document, per-mapping projection checkpoint / status. */
+/** Per-document, per-mapping-version projection checkpoint and JSON result. */
 export const yormProjectionState = sqliteTable(
   "yorm_projection_state",
   {
+    documentType: text("document_type").notNull(),
     documentId: text("document_id").notNull(),
     mappingName: text("mapping_name").notNull(),
     mappingVersion: integer("mapping_version").notNull(),
     sourceDocumentVersion: integer("source_document_version").notNull(),
+    attemptedDocumentVersion: integer("attempted_document_version"),
+    sourceHash: text("source_hash"),
     status: text("status", { enum: ["ok", "error"] }).notNull(),
+    resultJson: text("result_json", { mode: "json" }).$type<Record<string, unknown> | null>(),
     projectedAt: integer("projected_at", { mode: "timestamp_ms" }).notNull(),
     error: text("error"),
   },
   (table) => ({
-    pk: primaryKey({ columns: [table.documentId, table.mappingName] }),
+    pk: primaryKey({ columns: [table.documentId, table.mappingName, table.mappingVersion, table.documentType] }),
+  }),
+);
+
+/** Reusable generation/workflow state for a versioned projection. */
+export const yormProjectionGeneration = sqliteTable(
+  "yorm_projection_generation",
+  {
+    scopeName: text("scope_name").notNull(),
+    mappingName: text("mapping_name").notNull(),
+    mappingVersion: integer("mapping_version").notNull(),
+    status: text("status").notNull(),
+    stateJson: text("state_json", { mode: "json" })
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      columns: [table.scopeName, table.mappingName, table.mappingVersion],
+    }),
   }),
 );

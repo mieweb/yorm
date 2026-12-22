@@ -54,6 +54,7 @@ async function replayDocument(
   mappings: AnyMapping[],
   result: ReplayResult,
   onError: "record-and-continue" | "throw",
+  verifyRecovery = false,
 ): Promise<void> {
   result.attempted += 1;
   const { documents, projections } = yorm.stores;
@@ -67,6 +68,7 @@ async function replayDocument(
     doc = fresh;
     Y.applyUpdate(fresh, stored.encodedState);
     const codec = yorm.codecFor(documentType);
+    codec.initializeRoots?.(fresh);
     // The canonical object is materialized at most once per document.
     let canonical: unknown;
     let hasCanonical = false;
@@ -101,6 +103,14 @@ async function replayDocument(
       } catch (error) {
         await projections.recordFailure(checkpoint, errorMessage(error));
         throw error;
+      }
+      if (verifyRecovery) {
+        const state = await projections.getState(documentType, documentId, mapping.name, mapping.version);
+        if (state?.status !== "ok") {
+          throw new Error(
+            `retry did not clear checkpoint "${mapping.name}@${mapping.version}" from snapshot version ${stored.documentVersion}`,
+          );
+        }
       }
     }
     result.succeeded += 1;
@@ -163,10 +173,14 @@ export async function retryFailedProjections(
   const result: ReplayResult = { attempted: 0, succeeded: 0, failed: [] };
   const failures = await projections.listFailures();
   for (const failure of failures) {
-    const mapping = yorm.mappings.find((candidate) => candidate.name === failure.mappingName);
+    const mapping = yorm.mappings.find(
+      (candidate) =>
+        candidate.documentType === failure.documentType &&
+        candidate.name === failure.mappingName && candidate.version === failure.mappingVersion,
+    );
     if (!mapping) {
       result.attempted += 1;
-      const error = `mapping "${failure.mappingName}" is not registered with this Yorm`;
+      const error = `mapping "${failure.mappingName}@${failure.mappingVersion}" is not registered with this Yorm`;
       result.failed.push({ documentId: failure.documentId, error });
       if (onError === "throw") {
         throw new Error(error);
@@ -180,6 +194,7 @@ export async function retryFailedProjections(
       [mapping],
       result,
       onError,
+      true,
     );
   }
   return result;

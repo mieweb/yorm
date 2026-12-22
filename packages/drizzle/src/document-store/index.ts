@@ -65,6 +65,7 @@ export function drizzleDocumentStore<TSchema extends Record<string, unknown>>(
     async appendUpdate(update: DocumentUpdate): Promise<void> {
       await db.insert(yormUpdate).values({
         documentId: update.documentId,
+        documentType: update.documentType,
         documentVersion: update.documentVersion,
         encodedUpdate: toBuffer(update.encodedUpdate),
         actor: update.actor ?? null,
@@ -73,13 +74,12 @@ export function drizzleDocumentStore<TSchema extends Record<string, unknown>>(
       });
     },
 
-    async listUpdates(_type: string, id: string, sinceVersion?: number): Promise<DocumentUpdate[]> {
-      // Core's DocumentUpdate carries no documentType, so updates are keyed
-      // by documentId alone (see yorm_update.document_type in schema.ts).
-      const condition =
-        sinceVersion === undefined
-          ? eq(yormUpdate.documentId, id)
-          : and(eq(yormUpdate.documentId, id), gt(yormUpdate.documentVersion, sinceVersion));
+    async listUpdates(type: string, id: string, sinceVersion?: number): Promise<DocumentUpdate[]> {
+      const condition = and(
+        eq(yormUpdate.documentType, type),
+        eq(yormUpdate.documentId, id),
+        sinceVersion === undefined ? undefined : gt(yormUpdate.documentVersion, sinceVersion),
+      );
       const rows = await db
         .select()
         .from(yormUpdate)
@@ -87,6 +87,7 @@ export function drizzleDocumentStore<TSchema extends Record<string, unknown>>(
         .orderBy(asc(yormUpdate.documentVersion));
       return rows.map((row) => {
         const update: DocumentUpdate = {
+          documentType: type,
           documentId: row.documentId,
           documentVersion: row.documentVersion,
           encodedUpdate: new Uint8Array(row.encodedUpdate),

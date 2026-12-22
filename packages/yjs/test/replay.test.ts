@@ -62,6 +62,25 @@ async function seededYorm(extraMappings: Parameters<typeof createYorm>[0]["mappi
 }
 
 describe("replayProjections", () => {
+  it("initializes codec roots before reading stored documents through toJSON", async () => {
+    const { documents, projections } = await seededYorm();
+    const yorm = createYorm({
+      runtime: memoryRuntime(),
+      documents,
+      projections,
+      mappings: [contactMapping],
+      codecs: {
+        Contact: {
+          initializeRoots(doc) { doc.getMap("resource"); },
+          read: (doc) => doc.toJSON().resource,
+          write() { throw new Error("replay must not write"); },
+        },
+      },
+    });
+    expect((await replayProjections(yorm)).succeeded).toBe(3);
+    expect(projections.plans[0]?.operations[0]).toMatchObject({ values: { first_name: "Ada" } });
+  });
+
   it("rebuilds every stored document with origin 'replay'", async () => {
     const { yorm, projections } = await seededYorm();
 
@@ -154,6 +173,65 @@ describe("replayProjections", () => {
 });
 
 describe("retryFailedProjections", () => {
+  it("recovers a failed live mapping without leaving later mappings stale after restart", async () => {
+    let planningFails = false;
+    const failingMapping = defineMapping<Contact>({
+      name: "contacts.Search",
+      version: 1,
+      documentType: "Contact",
+      projections: [
+        one("contact_search", {
+          key: ({ object }) => ({ id: object.id }),
+          values: ({ object }) => {
+            if (planningFails) {
+              throw new Error("search projection cannot be planned");
+            }
+            return { first_name: object.firstName ?? null };
+          },
+        }),
+      ],
+    });
+    const documents = fakeDocumentStore();
+    const projections = fakeProjectionStore();
+    const mappings = [failingMapping, contactMapping];
+    const yorm = createYorm({ runtime: memoryRuntime(), documents, projections, mappings });
+    const session = await yorm.open("Contact", "c1");
+    await session.write({ id: "c1", firstName: "Ada" });
+
+    planningFails = true;
+    await session.write({ id: "c1", firstName: "Augusta" });
+    expect(session.projectionState().lastError).toBeDefined();
+    session.close();
+
+    planningFails = false;
+    const restarted = createYorm({ runtime: memoryRuntime(), documents, projections, mappings });
+    expect(await retryFailedProjections(restarted)).toEqual({
+      attempted: 1,
+      succeeded: 1,
+      failed: [],
+    });
+    expect(await projections.listFailures()).toEqual([]);
+    for (const mapping of mappings) {
+      const latest = projections.plans.filter((plan) => plan.mapping === `${mapping.name}@1`).at(-1);
+      expect(latest?.checkpoint.sourceDocumentVersion).toBe(2);
+      expect(latest?.operations[0]).toMatchObject({ values: { first_name: "Augusta" } });
+    }
+  });
+
+  it("reports failure when an older snapshot cannot clear quarantine", async () => {
+    const { yorm, projections } = await seededYorm();
+    await projections.recordFailure({
+      documentId: "c1", documentType: "Contact", mappingName: contactMapping.name,
+      mappingVersion: contactMapping.version, sourceDocumentVersion: 2,
+    }, "newer snapshot did not persist");
+    // The relational adapters skip older plans without applying them.
+    projections.applyPlan = async () => {};
+    const result = await retryFailedProjections(yorm);
+    expect(result.succeeded).toBe(0);
+    expect(result.failed[0]?.error).toMatch(/did not clear checkpoint.*snapshot version 1/);
+    expect(await projections.listFailures()).toHaveLength(1);
+  });
+
   it("re-runs only documents whose projection state is 'error'", async () => {
     const { yorm, projections } = await seededYorm();
     // Quarantine c1: a failed replay records status "error" for it.
@@ -189,8 +267,24 @@ describe("retryFailedProjections", () => {
     expect(result.attempted).toBe(1);
     expect(result.succeeded).toBe(0);
     expect(result.failed).toEqual([
-      { documentId: "c9", error: 'mapping "retired.Mapping" is not registered with this Yorm' },
+      { documentId: "c9", error: 'mapping "retired.Mapping@1" is not registered with this Yorm' },
     ]);
+  });
+
+  it("does not substitute a registered revision for a retired one", async () => {
+    const { yorm, projections } = await seededYorm();
+    const mapping = yorm.mappings[0]!;
+    await projections.recordFailure({
+      documentId: "c1",
+      documentType: mapping.documentType,
+      mappingName: mapping.name,
+      mappingVersion: mapping.version + 1,
+      sourceDocumentVersion: 1,
+    }, "old failure");
+    const result = await retryFailedProjections(yorm);
+    expect(result.succeeded).toBe(0);
+    expect(result.failed[0]?.error).toContain(`${mapping.name}@${mapping.version + 1}`);
+    expect(await projections.listFailures()).toHaveLength(1);
   });
 
   it("throws a clear error when the store lacks listFailures()", async () => {
@@ -199,7 +293,7 @@ describe("retryFailedProjections", () => {
     // A minimal store implementing only the REQUIRED ProjectionStore members.
     const minimal: ProjectionStore = {
       applyPlan: (plan) => base.applyPlan(plan),
-      getState: (documentId, mappingName) => base.getState(documentId, mappingName),
+      getState: (...args) => base.getState(...args),
       recordFailure: (checkpoint, error) => base.recordFailure(checkpoint, error),
     };
     const yorm: Yorm = createYorm({

@@ -33,6 +33,12 @@ export interface AdapterHarness {
 export interface AdapterFactory {
   /** Human-readable backend name, used in test titles. */
   name: string;
+  /**
+   * Dialect-flavoured version of {@link CONFORMANCE_SAMPLE_DDL}. Only the
+   * types may change — table and column names are part of the contract.
+   * Defaults to the SQLite DDL.
+   */
+  sampleDdl?: readonly string[];
   create(): Promise<AdapterHarness>;
 }
 
@@ -131,6 +137,7 @@ function storedDocument(
 
 function documentUpdate(id: string, version: number, payload: number[]): DocumentUpdate {
   return {
+    documentType: "SampleContact",
     documentId: id,
     documentVersion: version,
     encodedUpdate: Uint8Array.from(payload),
@@ -159,7 +166,7 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
   async function withHarness(fn: (harness: AdapterHarness) => Promise<void>): Promise<void> {
     const harness = await factory.create();
     try {
-      await harness.setup([...CONFORMANCE_SAMPLE_DDL]);
+      await harness.setup([...(factory.sampleDdl ?? CONFORMANCE_SAMPLE_DDL)]);
       await fn(harness);
     } finally {
       await harness.close();
@@ -210,6 +217,10 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
           await documents.appendUpdate(documentUpdate("doc-1", 1, [1]));
           await documents.appendUpdate(documentUpdate("doc-1", 3, [3]));
           await documents.appendUpdate(documentUpdate("other-doc", 1, [42]));
+          await documents.appendUpdate({ ...documentUpdate("doc-1", 2, [99]), documentType: "OtherType" });
+          const other = await documents.listUpdates("OtherType", "doc-1");
+          expect(other.map((u) => byteArray(u.encodedUpdate))).toEqual([[99]]);
+          expect(other[0]!.documentType).toBe("OtherType");
 
           const all = await documents.listUpdates("SampleContact", "doc-1");
           expect(all.map((u) => u.documentVersion)).toEqual([1, 2, 3]);
@@ -306,10 +317,10 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
 
       it("records the checkpoint advance with status ok", async () => {
         await withHarness(async ({ projections }) => {
-          expect(await projections.getState("doc-1", "conformance.sample")).toBeNull();
+          expect(await projections.getState("SampleContact", "doc-1", "conformance.sample")).toBeNull();
           await projections.applyPlan(samplePlan(contact, "doc-1", 1));
           await projections.applyPlan(samplePlan(contact, "doc-1", 3));
-          const state = await projections.getState("doc-1", "conformance.sample");
+          const state = await projections.getState("SampleContact", "doc-1", "conformance.sample");
           expect(state!.status).toBe("ok");
           expect(state!.sourceDocumentVersion).toBe(3);
           expect(state!.mappingName).toBe("conformance.sample");
@@ -319,13 +330,51 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
         });
       });
 
+      it("does not apply older plans over current rows", async () => {
+        await withHarness(async ({ projections, queryRows }) => {
+          await projections.applyPlan(samplePlan({ ...contact, name: "Latest" }, "doc-1", 2));
+          const stale = samplePlan(contact, "doc-1", 1);
+          await projections.recordFailure(stale.checkpoint, "late failure");
+          await projections.applyPlan(stale);
+          expect(rowsFor(await queryRows("sample_root"), "doc-1")[0]?.full_name).toBe("Latest");
+          const current = await projections.getState("SampleContact", "doc-1", "conformance.sample");
+          expect([current?.sourceDocumentVersion, current?.status, current?.error]).toEqual([2, "ok", null]);
+        });
+      });
+
+      it("keeps checkpoints and failures separate for types sharing an ID", async () => {
+        await withHarness(async ({ projections }) => {
+          const plan = samplePlan(contact, "doc-1", 2);
+          await projections.applyPlan({ ...plan, operations: [] });
+          await projections.recordFailure({ ...plan.checkpoint, documentType: "OtherType" }, "failed");
+          const current = await projections.getState("SampleContact", "doc-1", "conformance.sample", 1);
+          const failure = await projections.getState("OtherType", "doc-1", "conformance.sample", 1);
+          expect([current?.documentType, current?.status]).toEqual(["SampleContact", "ok"]);
+          expect([failure?.documentType, failure?.status, failure?.error]).toEqual(["OtherType", "error", "failed"]);
+        });
+      });
+
+      it("preserves report provenance while rejecting writes older than the last attempt", async () => {
+        await withHarness(async ({ projections }) => {
+          const good = samplePlan(contact, "doc-1", 4);
+          await projections.applyPlan({ ...good, operations: [], checkpoint: { ...good.checkpoint, resultJson: { count: 4 } } });
+          await projections.recordFailure(samplePlan(contact, "doc-1", 6).checkpoint, "version six failed");
+          const stale = samplePlan(contact, "doc-1", 5);
+          await projections.recordFailure(stale.checkpoint, "late failure");
+          await projections.applyPlan(stale);
+          const state = await projections.getState("SampleContact", "doc-1", "conformance.sample");
+          expect([state?.sourceDocumentVersion, state?.status, state?.error, state?.resultJson])
+            .toEqual([4, "error", "version six failed", { count: 4 }]);
+        });
+      });
+
       it("recordFailure records the error without touching projection tables", async () => {
         await withHarness(async ({ projections, queryRows }) => {
           await projections.applyPlan(samplePlan(contact, "doc-1", 1));
           const failed = samplePlan({ ...contact, name: "Broken" }, "doc-1", 2);
           await projections.recordFailure(failed.checkpoint, "codec exploded");
 
-          const state = await projections.getState("doc-1", "conformance.sample");
+          const state = await projections.getState("SampleContact", "doc-1", "conformance.sample");
           expect(state!.status).toBe("error");
           expect(state!.error).toBe("codec exploded");
           expect(state!.sourceDocumentVersion).toBe(2);
@@ -334,7 +383,7 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
 
           // A later successful projection recovers the state cleanly.
           await projections.applyPlan(samplePlan(contact, "doc-1", 3));
-          const recovered = await projections.getState("doc-1", "conformance.sample");
+          const recovered = await projections.getState("SampleContact", "doc-1", "conformance.sample");
           expect(recovered!.status).toBe("ok");
           expect(recovered!.sourceDocumentVersion).toBe(3);
           expect(recovered!.error ?? null).toBeNull();
@@ -360,7 +409,7 @@ export function adapterConformanceTests(factory: AdapterFactory, api: Conformanc
           await expect(projections.applyPlan(badPlan)).rejects.toThrow();
           expect(rowsFor(await queryRows("sample_root"), "doc-tx")).toHaveLength(0);
           expect(rowsFor(await queryRows("sample_child"), "doc-tx")).toHaveLength(0);
-          expect(await projections.getState("doc-tx", "conformance.sample")).toBeNull();
+          expect(await projections.getState("SampleContact", "doc-tx", "conformance.sample")).toBeNull();
         });
       });
     });

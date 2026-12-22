@@ -165,6 +165,16 @@ describe("createYorm (end-to-end, no DB)", () => {
     session.close();
   });
 
+  it("quarantines the exact revision even when planning throws", async () => {
+    const { yorm, projections } = setup();
+    const session = await yorm.open("Contact", "c1");
+    await session.write({ ...ada, phones: "not an array" });
+    expect(projections.plans).toHaveLength(0);
+    expect(await projections.listFailures()).toMatchObject([
+      { documentId: "c1", mappingName: "contacts.Contact", mappingVersion: 1, sourceDocumentVersion: 1 },
+    ]);
+  });
+
   it("applyPlan rejection records the failure, keeps pending, and retries on flush", async () => {
     const { yorm, projections } = setup();
     const session = await yorm.open("Contact", "c1");

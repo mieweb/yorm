@@ -14,7 +14,7 @@ import type { WriteScope, YormRequest, YormServerOptions } from "./types.js";
  * document underneath, so caching the session is both correct and cheap.
  */
 export interface SessionCache {
-  get(type: string, id: string): Promise<DocumentSession>;
+  get(type: string, id: string, configure?: boolean): Promise<DocumentSession>;
 }
 
 /**
@@ -23,34 +23,32 @@ export interface SessionCache {
  * flush (if any).
  */
 export function createSessionCache(yorm: Yorm, options: YormServerOptions): SessionCache {
-  const cache = new Map<string, Promise<DocumentSession>>();
+  const cache = new Map<string, { pending: Promise<DocumentSession>; configured: boolean }>();
   return {
-    get(type: string, id: string): Promise<DocumentSession> {
+    async get(type: string, id: string, configure = true): Promise<DocumentSession> {
       const key = `${type}/${id}`;
-      let pending = cache.get(key);
-      if (!pending) {
-        pending = openSession(yorm, type, id, options);
-        cache.set(key, pending);
+      let entry = cache.get(key);
+      if (!entry) {
+        entry = { pending: yorm.open(type, id), configured: false };
+        cache.set(key, entry);
       }
-      return pending;
+      const session = await entry.pending;
+      if (configure && !entry.configured) {
+        configureSession(session, options);
+        entry.configured = true;
+      }
+      return session;
     },
   };
 }
 
-async function openSession(
-  yorm: Yorm,
-  type: string,
-  id: string,
-  options: YormServerOptions,
-): Promise<DocumentSession> {
-  const session = await yorm.open(type, id);
+function configureSession(session: DocumentSession, options: YormServerOptions): void {
   if (options.defaultPolicy) {
     session.setPolicy(options.defaultPolicy);
   }
   if (options.maxLagMs !== undefined) {
     attachMaxLagFlush(session, options.maxLagMs);
   }
-  return session;
 }
 
 /**

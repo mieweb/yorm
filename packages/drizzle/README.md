@@ -52,9 +52,17 @@ Implements the core `DocumentStore` contract on `yorm_document` /
 update log, `listUpdates` ordered by version with `sinceVersion` filtering,
 and `listDocuments` for replay.
 
-> Note: core's `DocumentUpdate` carries no `documentType`, so updates are
-> keyed by `documentId` alone; `yorm_update.document_type` is nullable and
-> reserved.
+Updates require `documentType` and `documentId`. Legacy rows with a NULL
+`document_type` are retained but excluded from typed history. Backfill them
+only when an authoritative source identifies their type; IDs can be shared.
+
+Checkpoint lookups use `getState(documentType, documentId, mappingName, mappingVersion?)`.
+Before upgrading an existing schema, stop writers and back up the database.
+Legacy checkpoints are assigned a type only when exactly one stored document
+has that ID. If an ID is missing or shared, the upgrade stops without deleting
+the checkpoint: assign its type using an authoritative source before retrying.
+Projection destination keys must also distinguish types if mappings for
+multiple types write to the same table.
 
 ### `drizzleProjectionStore(db, options?)`
 
@@ -83,6 +91,44 @@ Implements the core `ProjectionStore` contract:
 - **`listFailures()`** (core's optional `ProjectionStore` member) returns every
   state row with `status: "error"` — the quarantine set that
   `retryFailedProjections` in `@yorm/yjs` re-runs.
+
+### MySQL projection definitions
+
+Before applying plans, hosts must ensure destination tables use InnoDB and
+preserve exact document identity in both unique keys and reconcile scopes.
+Use `VARBINARY(764)` for UTF-8 document keys (as in the system tables) or a
+binary, NO PAD collation. `utf8mb4_bin` ignores trailing spaces. Only the
+plan's full logical key may trigger a unique-key conflict: a second unique
+constraint can redirect a child upsert even within the same document.
+Use exact keys for child IDs too. `migrate()` upgrades YORM tables only;
+it does not inspect or alter host tables.
+
+JSON `one` targets require `$documentId` as their sole key. For SQLite
+upgrades, drop reporting views referencing `yorm_projection_state` before
+calling `migrate()` and recreate them afterward. Do the same for custom indexes
+and triggers; the migration stops rather than silently dropping them. Migrate inbound foreign keys
+to the new revision-aware key before restoring those constraints. The rebuild
+refuses inbound references instead of risking cascading deletes.
+
+`YORM_MYSQL_DDL` and `createMysqlAdapter().migrate()` include `yorm_projection` (MySQL JSON with an InnoDB primary key of `(mapping_name, mapping_version)`). It is separate from `yorm_projection_state`, which still tracks runtime progress.
+
+```ts
+import { compileProjectionDefinition } from "@yorm/core";
+import { drizzleMysqlProjectionDefinitionStore } from "@yorm/drizzle";
+
+await db.transaction(async (tx) => {
+  const definitions = drizzleMysqlProjectionDefinitionStore(tx, policy);
+  await definitions.insert({ name: "invoice.report", version: 1 }, definition);
+  // Persist the host publication pointer using this same transaction.
+});
+
+const definitions = drizzleMysqlProjectionDefinitionStore(db, policy);
+const identity = { name: "invoice.report", version: 1 };
+const definitionV1 = await definitions.load(identity); // null if absent
+const mapping = definitionV1 && compileProjectionDefinition(identity, definitionV1, policy);
+```
+
+The store validates on both insert and load. It performs a plain insert (duplicates reject, including identical payloads) and exposes no update or delete API. A changed definition needs a new version. The factory accepts a MySQL Drizzle database or transaction and does not manage transactions itself. Migrate before using the store, not inside a publication transaction. Hosts must authorize callers, pick the tenant connection, and keep the system table out of generic write APIs. Existing code-based mappings are unchanged.
 
 ## Adapter conformance suite (for M9 backends)
 

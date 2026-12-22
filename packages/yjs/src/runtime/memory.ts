@@ -148,6 +148,7 @@ class ManagedDoc implements ManagedDocument {
     const now = new Date();
     const documentUpdate: DocumentUpdate = {
       documentId: this.id,
+      documentType: this.type,
       documentVersion: meta.version,
       encodedUpdate: update,
       origin: meta.origin,

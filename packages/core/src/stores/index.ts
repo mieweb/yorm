@@ -21,6 +21,7 @@ export interface StoredDocument {
 /** One persisted incremental document update. */
 export interface DocumentUpdate {
   documentId: string;
+  documentType: string;
   /** The document version this update produced. */
   documentVersion: number;
   /** Encoded incremental Yjs update (opaque to core). */
@@ -46,14 +47,19 @@ export interface DocumentStore {
   listDocuments(type: string): Promise<Array<{ documentId: string; documentType: string }>>;
 }
 
-/** Per-document, per-mapping projection status. */
+/** Per-document, per-mapping-version projection status and optional JSON result. */
 export interface ProjectionStateRecord {
+  documentType: string;
   documentId: string;
   mappingName: string;
   mappingVersion: number;
-  /** The document version the projection tables currently reflect. */
+  /** Source of the retained JSON result, or the latest attempt if no result is stored. */
   sourceDocumentVersion: number;
+  /** Hash of the exact source snapshot, when the caller can supply it. */
+  sourceHash?: string | null;
   status: "ok" | "error";
+  /** Optional JSON result for projections whose durable output is state itself. */
+  resultJson?: Record<string, unknown> | null;
   projectedAt: Date;
   error?: string | null;
 }
@@ -66,10 +72,17 @@ export interface ProjectionStore {
    * MUST be transactional: either all upserts, reconciliation deletes, and
    * the checkpoint advance commit together, or none do. A partially applied
    * plan must never be observable.
+   * A plan older than the current checkpoint for its document and mapping
+   * revision must not modify the projection.
    */
   applyPlan(plan: ProjectionPlan): Promise<void>;
-  /** Reads the current projection state, or `null` if never projected. */
-  getState(documentId: string, mappingName: string): Promise<ProjectionStateRecord | null>;
+  /** Reads a mapping generation; omitted version selects the newest generation. */
+  getState(
+    documentType: string,
+    documentId: string,
+    mappingName: string,
+    mappingVersion?: number,
+  ): Promise<ProjectionStateRecord | null>;
   /** Records a failed projection attempt without touching projection tables. */
   recordFailure(checkpoint: ProjectionCheckpoint, error: string): Promise<void>;
   /**

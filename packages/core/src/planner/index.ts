@@ -10,6 +10,7 @@ import type {
   Row,
   RowKey,
   Scalar,
+  StateProjection,
 } from "../mapping/index.js";
 import { mappingId, tableName } from "../mapping/index.js";
 import type { Origin } from "../provenance/index.js";
@@ -51,6 +52,8 @@ export interface ProjectionCheckpoint {
   mappingName: string;
   mappingVersion: number;
   sourceDocumentVersion: number;
+  sourceHash?: string;
+  resultJson?: Record<string, unknown>;
 }
 
 /**
@@ -212,6 +215,20 @@ function planMany<T>(projection: ManyProjection<T>, ctx: MappingContext<T>): Pla
   return operations;
 }
 
+function planState<T>(
+  projection: StateProjection<T>,
+  ctx: MappingContext<T>,
+): Record<string, Scalar> {
+  const values = projection.values(ctx);
+  validateColumns(values, "state values", "yorm_projection_state");
+  for (const [column, value] of Object.entries(values)) {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new Error(`state column "${column}" requires a finite number`);
+    }
+  }
+  return values;
+}
+
 /**
  * Plans the relational writes for one document version.
  *
@@ -224,16 +241,34 @@ function planMany<T>(projection: ManyProjection<T>, ctx: MappingContext<T>): Pla
  */
 export function planProjection<T>(
   mapping: Mapping<T>,
-  input: { object: T; documentId: string; documentVersion: number; origin: Origin },
+  input: {
+    object: T;
+    documentId: string;
+    documentVersion: number;
+    origin: Origin;
+    sourceHash?: string;
+    resultJson?: Record<string, unknown>;
+  },
 ): ProjectionPlan {
   const ctx: MappingContext<T> = { object: input.object, documentId: input.documentId };
   const operations: PlanOperation[] = [];
+  let resultJson = input.resultJson;
   for (const projection of mapping.projections) {
     if (projection.kind === "one") {
       operations.push(planOne(projection, ctx));
-    } else {
+    } else if (projection.kind === "many") {
       operations.push(...planMany(projection, ctx));
+    } else {
+      resultJson = planState(projection, ctx);
     }
+  }
+  if (resultJson) {
+    JSON.stringify(resultJson, (key, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new Error(`resultJson field "${key}" requires a finite number`);
+      }
+      return value;
+    });
   }
   return {
     mapping: mappingId(mapping),
@@ -248,6 +283,8 @@ export function planProjection<T>(
       mappingName: mapping.name,
       mappingVersion: mapping.version,
       sourceDocumentVersion: input.documentVersion,
+      ...(input.sourceHash ? { sourceHash: input.sourceHash } : {}),
+      ...(resultJson ? { resultJson } : {}),
     },
   };
 }

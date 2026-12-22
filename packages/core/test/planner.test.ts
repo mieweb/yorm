@@ -5,6 +5,7 @@ import {
   many,
   one,
   planProjection,
+  state,
   type ProjectionPlan,
   type Row,
   type RowKey,
@@ -42,6 +43,58 @@ const patientMapping = defineMapping<FakePatient>({
       scope: ({ object }) => ({ patient_id: object.id }),
     }),
   ],
+});
+
+it("rejects nested non-finite numbers in caller-supplied result JSON", () => {
+  expect(() => planProjection(patientMapping, {
+    object: { id: "1" },
+    documentId: "1",
+    documentVersion: 1,
+    origin: "yjs",
+    resultJson: { group: [{ total: NaN }] },
+  })).toThrow(/total.*finite number/);
+});
+
+it.each([NaN, Infinity, -Infinity])("rejects non-finite state results (%s)", (value) => {
+  const mapping = defineMapping({
+    name: "fake.reporting",
+    version: 1,
+    documentType: "Patient",
+    projections: [state({ values: () => ({ value }) })],
+  });
+  expect(() => planProjection(mapping, {
+    object: {}, documentId: "1", documentVersion: 1, origin: "yjs",
+  })).toThrow(/finite number/);
+});
+
+it("plans a state-only JSON projection checkpoint without relational writes", () => {
+  const mapping = defineMapping<FakePatient>({
+    name: "fake.reporting",
+    version: 7,
+    documentType: "Patient",
+    projections: [
+      state({
+        values: ({ object }) => ({
+          active: object.active ?? null,
+          birth_date: object.birthDate ?? null,
+        }),
+      }),
+    ],
+  });
+  const plan = planProjection(mapping, {
+    object: { id: "1", active: true, birthDate: "2026-01-01" },
+    documentId: "1",
+    documentVersion: 3,
+    origin: "migration",
+    sourceHash: "abc123",
+  });
+  expect(plan.operations).toEqual([]);
+  expect(plan.checkpoint).toMatchObject({
+    mappingVersion: 7,
+    sourceDocumentVersion: 3,
+    sourceHash: "abc123",
+    resultJson: { active: true, birth_date: "2026-01-01" },
+  });
 });
 
 const patient: FakePatient = {

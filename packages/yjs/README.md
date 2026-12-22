@@ -37,8 +37,9 @@ gated. Changes coalesce; each trigger projects the latest version exactly once.
 
 `maxLagMs` is a safety cap: if it elapses since the oldest unprojected change,
 a flush is forced (so `explicit` can't defer forever). `signal("flush")`
-always projects if anything is pending. Failed runs keep the pending range and
-expose `lastError`; the next trigger retries.
+always projects if anything is pending. Planning and apply failures are recorded
+per mapping without skipping later mappings. Failed runs keep the pending range
+and expose the first failure as `lastError`; the next trigger retries.
 
 ## memoryRuntime
 
