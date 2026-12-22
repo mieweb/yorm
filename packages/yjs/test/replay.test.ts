@@ -173,6 +173,51 @@ describe("replayProjections", () => {
 });
 
 describe("retryFailedProjections", () => {
+  it("recovers a failed live mapping without leaving later mappings stale after restart", async () => {
+    let planningFails = false;
+    const failingMapping = defineMapping<Contact>({
+      name: "contacts.Search",
+      version: 1,
+      documentType: "Contact",
+      projections: [
+        one("contact_search", {
+          key: ({ object }) => ({ id: object.id }),
+          values: ({ object }) => {
+            if (planningFails) {
+              throw new Error("search projection cannot be planned");
+            }
+            return { first_name: object.firstName ?? null };
+          },
+        }),
+      ],
+    });
+    const documents = fakeDocumentStore();
+    const projections = fakeProjectionStore();
+    const mappings = [failingMapping, contactMapping];
+    const yorm = createYorm({ runtime: memoryRuntime(), documents, projections, mappings });
+    const session = await yorm.open("Contact", "c1");
+    await session.write({ id: "c1", firstName: "Ada" });
+
+    planningFails = true;
+    await session.write({ id: "c1", firstName: "Augusta" });
+    expect(session.projectionState().lastError).toBeDefined();
+    session.close();
+
+    planningFails = false;
+    const restarted = createYorm({ runtime: memoryRuntime(), documents, projections, mappings });
+    expect(await retryFailedProjections(restarted)).toEqual({
+      attempted: 1,
+      succeeded: 1,
+      failed: [],
+    });
+    expect(await projections.listFailures()).toEqual([]);
+    for (const mapping of mappings) {
+      const latest = projections.plans.filter((plan) => plan.mapping === `${mapping.name}@1`).at(-1);
+      expect(latest?.checkpoint.sourceDocumentVersion).toBe(2);
+      expect(latest?.operations[0]).toMatchObject({ values: { first_name: "Augusta" } });
+    }
+  });
+
   it("reports failure when an older snapshot cannot clear quarantine", async () => {
     const { yorm, projections } = await seededYorm();
     await projections.recordFailure({

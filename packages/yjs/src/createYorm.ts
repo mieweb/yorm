@@ -113,6 +113,7 @@ export function createYorm(opts: YormOptions): Yorm {
         const object = codec.read(managed.doc);
         /** Lazily materialized proposals subtree for tracking mappings (7b). */
         let proposalIntents: ChangeIntent[] | undefined;
+        let firstFailure: { error: unknown } | undefined;
         for (const mapping of mappings) {
           // The tracking mapping projects the proposals subtree, not the
           // codec output — the codec only ever reads the canonical subtree.
@@ -138,8 +139,12 @@ export function createYorm(opts: YormOptions): Yorm {
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             await opts.projections.recordFailure(checkpoint, message);
-            throw error; // scheduler keeps the pending range and exposes lastError
+            firstFailure ??= { error };
           }
+        }
+        // A quarantined mapping must not leave later mappings stale and untracked.
+        if (firstFailure) {
+          throw firstFailure.error; // scheduler keeps the pending range and exposes lastError
         }
       },
     });
